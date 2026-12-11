@@ -25,12 +25,14 @@ test('percent rounds to one decimal', () => {
   assert.equal(percent(0, 0), 0);
 });
 
-test('FLOORS pin palaute at 100 and yatzy at 96', () => {
+test('FLOORS pin chess and palaute at 100 and yatzy at 96', () => {
+  assert.equal(FLOORS['chess.html'], 100);
   assert.equal(FLOORS['palaute.html'], 100);
   assert.equal(FLOORS['yatzy.html'], 96);
 });
 
-test('BLOCK_FLOORS pin palaute at 98 and yatzy at 94', () => {
+test('BLOCK_FLOORS pin chess and palaute at 98 and yatzy at 94', () => {
+  assert.equal(BLOCK_FLOORS['chess.html'], 98);
   assert.equal(BLOCK_FLOORS['palaute.html'], 98);
   assert.equal(BLOCK_FLOORS['yatzy.html'], 94);
 });
@@ -102,11 +104,12 @@ test('main exits 1 below the floor', () => {
   assert.match(err, /below floor/);
 });
 
-test('main exits 0 at the measured rates (160/160 and 105/109)', () => {
+test('main exits 0 at the measured rates (160/160, 105/109 and 99/99)', () => {
   const dir = writeDir({
     'coverage-a.json': [
       { url: 'yatzy.html#script', functions: mix(105, 109, 'y') },
       { url: 'palaute.html#script', functions: mix(160, 160, 'p') },
+      { url: 'chess.html#script', functions: mix(99, 99, 'c') },
     ],
   });
   const { code, out } = runMain(dir);

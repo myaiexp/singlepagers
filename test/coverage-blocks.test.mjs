@@ -5,11 +5,12 @@ import assert from 'node:assert/strict';
 import { summarize } from './coverage.mjs';
 import { functionsWithBlocks, runMain, runShaped, writeDir } from './coverage-fixture.mjs';
 
-test('main exits 0 at the measured block rates (423/431 and 315/333)', () => {
+test('main exits 0 at the measured block rates (423/431, 315/333 and 491/498)', () => {
   const dir = writeDir({
     'coverage-a.json': [
       { url: 'palaute.html#script', functions: functionsWithBlocks(160, 160, 423, 431) },
       { url: 'yatzy.html#script', functions: functionsWithBlocks(105, 109, 315, 333) },
+      { url: 'chess.html#script', functions: functionsWithBlocks(99, 99, 491, 498) },
     ],
   });
   const { code, out } = runMain(dir);

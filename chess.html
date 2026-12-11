@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<!-- helm-large-file-ok: single-file app by repo convention -->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <!-- Self-contained page (no external scripts/styles/images/fonts). 'unsafe-inline'
+         is required for the page's inline style block and inline onclick handlers;
+         object-src 'none' + base-uri 'self' harden against plugin/base-tag injection.
+         The mase.fi nginx sub_filter injects
+         https://static.cloudflareinsights.com/beacon.min.js just before the
+         closing head tag. This policy must keep blocking that script and its report;
+         the console CSP violation is expected. Do not allowlist the host. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chess - 2 Players</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        [hidden] { display: none !important; }
+        :root {
+            --bg: #1e2a2f; --panel: #28373d; --ink: #e8eef0; --muted: #9fb2b8;
+            --accent: #8fb996; --light: #ebe3cf; --dark: #7f9c88;
+            --bs: min(100vw - 16px, 100vh - 170px);
+        }
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            background: var(--bg); color: var(--ink); min-height: 100vh;
+            touch-action: manipulation; overflow-x: hidden;
+        }
+        .app { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 8px; }
+        .board-wrap { width: var(--bs); max-width: 100%; display: flex; flex-direction: column; gap: 6px; }
+        .panel { width: var(--bs); max-width: 100%; display: flex; flex-direction: column; gap: 10px; }
+        .strip {
+            display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px;
+            border-radius: 8px; background: var(--panel); border: 2px solid transparent;
+        }
+        .strip.active { border-color: var(--accent); }
+        .dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #888; flex: none; display: inline-block; }
+        .dot.w { background: #fff; border-color: #333; }
+        .dot.b { background: #1a1a1a; border-color: #ddd; }
+        .name {
+            background: none; border: 0; color: var(--ink); font: inherit; font-weight: 600;
+            cursor: pointer; text-decoration: underline dotted; max-width: 11em;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .side { color: var(--muted); font-size: 0.8rem; }
+        .caps { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; font-size: 1rem; line-height: 1; }
+        .caps .pc { font-size: 1.05rem; margin-right: -2px; }
+        .adv { color: var(--accent); font-weight: 700; font-size: 0.85rem; }
+        .board {
+            width: var(--bs); max-width: 100%; aspect-ratio: 1; display: grid;
+            grid-template-columns: repeat(8, minmax(0, 1fr)); grid-template-rows: repeat(8, minmax(0, 1fr));
+            border-radius: 6px; overflow: hidden; box-shadow: 0 6px 24px rgba(0,0,0,0.4);
+        }
+        .sq {
+            position: relative; display: grid; place-items: center; min-width: 0; min-height: 0;
+            border: 0; padding: 0; cursor: pointer; font: inherit; color: inherit;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .sq.l { background: var(--light); }
+        .sq.d { background: var(--dark); }
+        .sq.last { box-shadow: inset 0 0 0 100px rgba(240, 220, 90, 0.38); }
+        .sq.sel { box-shadow: inset 0 0 0 100px rgba(90, 170, 255, 0.5); }
+        .sq.check { background-image: radial-gradient(circle, rgba(235, 50, 50, 0.9) 0%, rgba(235, 50, 50, 0) 75%); }
+        .sq.target::after {
+            content: ""; position: absolute; width: 30%; height: 30%; border-radius: 50%;
+            background: rgba(30, 50, 40, 0.38); pointer-events: none;
+        }
+        .sq.target.cap::after {
+            width: 88%; height: 88%; background: none; border: 4px solid rgba(30, 50, 40, 0.42);
+        }
+        .sq .lab { position: absolute; font-size: 0.6rem; font-weight: 700; opacity: 0.7; pointer-events: none; color: #3c4a40; }
+        .sq .rk { top: 2px; left: 3px; }
+        .sq .fl { bottom: 1px; right: 3px; }
+        .pc { font-family: "Segoe UI Symbol", "DejaVu Sans", "Noto Sans Symbols 2", "Noto Sans Symbols", sans-serif; line-height: 1; }
+        .sq .pc { font-size: calc(var(--bs) / 8 * 0.78); }
+        .pc.w {
+            color: #fff;
+            text-shadow: 1px 0 0 #222, -1px 0 0 #222, 0 1px 0 #222, 0 -1px 0 #222, 1px 1px 0 #222, -1px -1px 0 #222, 1px -1px 0 #222, -1px 1px 0 #222;
+        }
+        .pc.b {
+            color: #1c1c1c;
+            text-shadow: 1px 0 0 #eee, -1px 0 0 #eee, 0 1px 0 #eee, 0 -1px 0 #eee, 1px 1px 0 #eee, -1px -1px 0 #eee, 1px -1px 0 #eee, -1px 1px 0 #eee;
+        }
+        .box { background: var(--panel); border-radius: 10px; padding: 10px; }
+        .status { font-weight: 600; display: flex; align-items: center; gap: 8px; min-height: 24px; }
+        .moves {
+            display: grid; grid-template-columns: 2.4em 1fr 1fr; gap: 2px 6px; margin-top: 8px;
+            max-height: 130px; overflow-y: auto; align-content: start; font-variant-numeric: tabular-nums;
+        }
+        .moves .n { color: var(--muted); }
+        .moves .cur { color: var(--accent); font-weight: 700; }
+        .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        button.act {
+            flex: 1 1 auto; padding: 10px 12px; border-radius: 8px; border: 0; cursor: pointer;
+            background: #3b5159; color: var(--ink); font: inherit; font-weight: 600;
+        }
+        button.act:disabled { opacity: 0.4; cursor: default; }
+        button.act.primary { background: var(--accent); color: #12201a; }
+        button.act.danger { background: #6a3a3a; }
+        table { width: 100%; border-collapse: collapse; }
+        th { color: var(--muted); font-weight: 600; font-size: 0.8rem; }
+        th, td { text-align: center; padding: 3px 4px; }
+        td:first-child, th:first-child { text-align: left; }
+        label.opt { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.9rem; }
+        .overlay {
+            position: fixed; inset: 0; background: rgba(10, 18, 20, 0.72); display: flex;
+            align-items: center; justify-content: center; z-index: 10; padding: 16px;
+        }
+        .dialog { background: var(--panel); border-radius: 14px; padding: 20px; text-align: center; max-width: 340px; width: 100%; }
+        .dialog h2 { font-size: 1.3rem; margin-bottom: 10px; }
+        .dialog .actions { margin-top: 14px; }
+        .choices { display: flex; gap: 8px; justify-content: center; }
+        .choices button {
+            width: 62px; height: 62px; border-radius: 10px; border: 0; cursor: pointer;
+            background: var(--light); display: grid; place-items: center;
+        }
+        .choices .pc { font-size: 2.4rem; }
+        @media (min-width: 900px) {
+            :root { --bs: min(100vh - 130px, 100vw - 440px); }
+            .app { flex-direction: row; align-items: flex-start; justify-content: center; gap: 20px; padding: 16px; }
+            .panel { width: 380px; }
+            .moves { max-height: 240px; }
+        }
+    </style>
+</head>
+<body>
+<div class="app">
+    <div class="board-wrap">
+        <div class="strip" id="stripTop"></div>
+        <div class="board" id="board"></div>
+        <div class="strip" id="stripBottom"></div>
+    </div>
+    <div class="panel">
+        <div class="box">
+            <div class="status" id="status"></div>
+            <div class="moves" id="moves"></div>
+        </div>
+        <div class="actions">
+            <button class="act" id="undoBtn" onclick="undo()">Undo</button>
+            <button class="act" id="flipBtn" onclick="flipBoard()">Flip board</button>
+            <button class="act" id="drawBtn" onclick="offerDraw()">Offer draw</button>
+            <button class="act danger" id="resignBtn" onclick="resign()">Resign</button>
+            <button class="act primary" id="claimBtn" onclick="claimDraw()" hidden>Claim draw</button>
+            <button class="act" id="newBtn" onclick="newGame()">New game</button>
+        </div>
+        <label class="opt"><input type="checkbox" id="autoRotate" onchange="toggleAutoRotate(this.checked)"> Auto-rotate each turn</label>
+        <div class="box">
+            <div id="stats"></div>
+            <div class="actions" style="margin-top:8px"><button class="act" onclick="resetStats()">Reset stats</button></div>
+        </div>
+    </div>
+</div>
+<div class="overlay" id="promo" hidden>
+    <div class="dialog">
+        <h2>Promote to</h2>
+        <div class="choices" id="promoChoices"></div>
+        <div class="actions"><button class="act" onclick="cancelPromo()">Cancel</button></div>
+    </div>
+</div>
+<div class="overlay" id="gameOver" hidden>
+    <div class="dialog">
+        <h2 id="gameOverText"></h2>
+        <div class="actions">
+            <button class="act primary" id="overNew" onclick="newGame()">New game</button>
+            <button class="act" onclick="dismissOverlay()">View board</button>
+        </div>
+    </div>
+</div>
+<script>
+// Hot-seat chess for two players on one screen: full rules engine, persistent per-seat tally.
+
+// ===== RULES ENGINE (pure: no DOM, no storage) =====
+// Squares are 0..63 in FEN order: 0 = a8, 7 = h8, 56 = a1, 63 = h1.
+// A board holds FEN characters (uppercase white, lowercase black) or null.
+
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+const FILES = 'abcdefgh';
+const KNIGHT_STEPS = [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]];
+const KING_STEPS = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
+const DIAGONALS = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+const ORTHOGONALS = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+// Rights are named by the rook they belong to; king/rook home squares and the
+// squares that must be empty / not attacked for each castle.
+const CASTLES = [
+    { right: 'K', color: 'w', king: 60, rook: 63, to: 62, empty: [61, 62], safe: [60, 61, 62] },
+    { right: 'Q', color: 'w', king: 60, rook: 56, to: 58, empty: [57, 58, 59], safe: [60, 59, 58] },
+    { right: 'k', color: 'b', king: 4, rook: 7, to: 6, empty: [5, 6], safe: [4, 5, 6] },
+    { right: 'q', color: 'b', king: 4, rook: 0, to: 2, empty: [1, 2, 3], safe: [4, 3, 2] }
+];
+const CORNER_RIGHTS = { 56: 'Q', 63: 'K', 0: 'q', 7: 'k' };
+
+const sqName = (i) => FILES[i & 7] + (8 - (i >> 3));
+const sqIndex = (name) => (8 - Number(name[1])) * 8 + FILES.indexOf(name[0]);
+const colorOf = (p) => (p ? (p === p.toUpperCase() ? 'w' : 'b') : null);
+const opposite = (c) => (c === 'w' ? 'b' : 'w');
+const cased = (ch, color) => (color === 'w' ? ch.toUpperCase() : ch.toLowerCase());
+const squareShade = (i) => ((i >> 3) + (i & 7)) & 1;
+
+function parseFEN(fen) {
+    const [place, turn, castling, ep, half, full] = String(fen).trim().split(/\s+/);
+    const board = [];
+    for (const ch of place) {
+        if (ch === '/') continue;
+        if (/[1-8]/.test(ch)) for (let i = 0; i < Number(ch); i++) board.push(null);
+        else board.push(ch);
+    }
+    if (board.length !== 64) throw new Error('bad FEN');
+    return {
+        board,
+        turn: turn === 'b' ? 'b' : 'w',
+        castling: castling || '-',
+        ep: ep && ep !== '-' ? sqIndex(ep) : null,
+        halfmove: Number(half) || 0,
+        fullmove: Number(full) || 1
+    };
+}
+
+function toFEN(s) {
+    const rows = [];
+    for (let r = 0; r < 8; r++) {
+        let row = '';
+        let empty = 0;
+        for (let c = 0; c < 8; c++) {
+            const p = s.board[r * 8 + c];
+            if (p) { row += (empty || '') + p; empty = 0; } else empty++;
+        }
+        rows.push(row + (empty || ''));
+    }
+    return `${rows.join('/')} ${s.turn} ${s.castling || '-'} ${s.ep === null ? '-' : sqName(s.ep)} ${s.halfmove} ${s.fullmove}`;
+}
+
+function cell(board, r, c) {
+    return r < 0 || r > 7 || c < 0 || c > 7 ? undefined : board[r * 8 + c];
+}
+
+// Is `sq` attacked by a piece of colour `by`?
+function isAttacked(board, sq, by) {
+    const r = sq >> 3;
+    const c = sq & 7;
+    const pawnRow = r + (by === 'w' ? 1 : -1);
+    for (const dc of [-1, 1]) if (cell(board, pawnRow, c + dc) === cased('p', by)) return true;
+    for (const [dr, dc] of KNIGHT_STEPS) if (cell(board, r + dr, c + dc) === cased('n', by)) return true;
+    for (const [dr, dc] of KING_STEPS) if (cell(board, r + dr, c + dc) === cased('k', by)) return true;
+    const rays = [[DIAGONALS, 'b'], [ORTHOGONALS, 'r']];
+    for (const [dirs, kind] of rays) {
+        for (const [dr, dc] of dirs) {
+            let rr = r + dr;
+            let cc = c + dc;
+            let p = cell(board, rr, cc);
+            while (p === null) { rr += dr; cc += dc; p = cell(board, rr, cc); }
+            if (p === cased(kind, by) || p === cased('q', by)) return true;
+        }
+    }
+    return false;
+}
+
+function inCheck(s, color) {
+    const king = s.board.indexOf(cased('k', color));
+    return king !== -1 && isAttacked(s.board, king, opposite(color));
+}
+
+function addPawnMove(out, from, to, lastRow) {
+    if ((to >> 3) === lastRow) for (const promo of 'qrbn') out.push({ from, to, promo });
+    else out.push({ from, to });
+}
+
+function pseudoMoves(s) {
+    const { board, turn } = s;
+    const enemy = opposite(turn);
+    const out = [];
+    for (let from = 0; from < 64; from++) {
+        const p = board[from];
+        if (!p || colorOf(p) !== turn) continue;
+        const kind = p.toLowerCase();
+        const r = from >> 3;
+        const c = from & 7;
+        if (kind === 'p') {
+            const dir = turn === 'w' ? -1 : 1;
+            const lastRow = turn === 'w' ? 0 : 7;
+            if (cell(board, r + dir, c) === null) {
+                addPawnMove(out, from, (r + dir) * 8 + c, lastRow);
+                if (r === (turn === 'w' ? 6 : 1) && cell(board, r + 2 * dir, c) === null) {
+                    out.push({ from, to: (r + 2 * dir) * 8 + c });
+                }
+            }
+            for (const dc of [-1, 1]) {
+                const target = cell(board, r + dir, c + dc);
+                const to = (r + dir) * 8 + c + dc;
+                if (target && colorOf(target) === enemy) addPawnMove(out, from, to, lastRow);
+                else if (target === null && to === s.ep) out.push({ from, to });
+            }
+        } else if (kind === 'n' || kind === 'k') {
+            for (const [dr, dc] of kind === 'n' ? KNIGHT_STEPS : KING_STEPS) {
+                const target = cell(board, r + dr, c + dc);
+                if (target === null || (target && colorOf(target) === enemy)) {
+                    out.push({ from, to: (r + dr) * 8 + c + dc });
+                }
+            }
+        } else {
+            for (const [dr, dc] of kind === 'b' ? DIAGONALS : kind === 'r' ? ORTHOGONALS : KING_STEPS) {
+                let rr = r + dr;
+                let cc = c + dc;
+                let target = cell(board, rr, cc);
+                while (target === null) {
+                    out.push({ from, to: rr * 8 + cc });
+                    rr += dr; cc += dc; target = cell(board, rr, cc);
+                }
+                if (target && colorOf(target) === enemy) out.push({ from, to: rr * 8 + cc });
+            }
+        }
+    }
+    for (const k of CASTLES) {
+        if (k.color === turn && s.castling.includes(k.right)
+            && board[k.king] === cased('k', turn) && board[k.rook] === cased('r', turn)
+            && k.empty.every((sq) => board[sq] === null)
+            && k.safe.every((sq) => !isAttacked(board, sq, enemy))) {
+            out.push({ from: k.king, to: k.to });
+        }
+    }
+    return out;
+}
+
+// The piece a move takes, and the square it stands on (differs from `to` for en passant).
+function capturedPiece(s, m) {
+    const target = s.board[m.to];
+    if (target) return { piece: target, sq: m.to };
+    const p = s.board[m.from];
+    if (p.toLowerCase() === 'p' && m.to === s.ep && (m.from & 7) !== (m.to & 7)) {
+        const sq = (m.from >> 3) * 8 + (m.to & 7);
+        return { piece: s.board[sq], sq };
+    }
+    return null;
+}
+
+function applyMove(s, m) {
+    const board = s.board.slice();
+    const p = board[m.from];
+    const color = colorOf(p);
+    const kind = p.toLowerCase();
+    const cap = capturedPiece(s, m);
+    if (cap) board[cap.sq] = null;
+    board[m.from] = null;
+    board[m.to] = m.promo ? cased(m.promo, color) : p;
+    if (kind === 'k' && Math.abs((m.to & 7) - (m.from & 7)) === 2) {
+        const kingside = (m.to & 7) === 6;
+        const rookFrom = kingside ? m.from + 3 : m.from - 4;
+        board[kingside ? m.from + 1 : m.from - 1] = board[rookFrom];
+        board[rookFrom] = null;
+    }
+    let castling = s.castling === '-' ? '' : s.castling;
+    if (kind === 'k') castling = castling.replace(color === 'w' ? /[KQ]/g : /[kq]/g, '');
+    for (const sq of [m.from, m.to]) if (CORNER_RIGHTS[sq]) castling = castling.replace(CORNER_RIGHTS[sq], '');
+    return {
+        board,
+        turn: opposite(s.turn),
+        castling: castling || '-',
+        ep: kind === 'p' && Math.abs(m.to - m.from) === 16 ? (m.from + m.to) / 2 : null,
+        halfmove: kind === 'p' || cap ? 0 : s.halfmove + 1,
+        fullmove: s.fullmove + (color === 'b' ? 1 : 0)
+    };
+}
+
+function legalMoves(s) {
+    return pseudoMoves(s).filter((m) => !inCheck(applyMove(s, m), s.turn));
+}
+
+function moveToUci(m) {
+    return sqName(m.from) + sqName(m.to) + (m.promo || '');
+}
+
+function moveFromUci(uci) {
+    if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) return null;
+    const m = { from: sqIndex(uci.slice(0, 2)), to: sqIndex(uci.slice(2, 4)) };
+    if (uci[4]) m.promo = uci[4];
+    return m;
+}
+
+// SAN for `m` in `s`. The legal lists are optional: the game keeps them so a
+// replay does not generate every position twice.
+function sanFor(s, m, legal, next, nextLegal) {
+    const p = s.board[m.from];
+    const kind = p.toLowerCase();
+    const cap = capturedPiece(s, m);
+    let out;
+    if (kind === 'k' && Math.abs((m.to & 7) - (m.from & 7)) === 2) {
+        out = (m.to & 7) === 6 ? 'O-O' : 'O-O-O';
+    } else if (kind === 'p') {
+        out = (cap ? FILES[m.from & 7] + 'x' : '') + sqName(m.to) + (m.promo ? '=' + m.promo.toUpperCase() : '');
+    } else {
+        out = p.toUpperCase();
+        const rivals = legal.filter((o) => o.from !== m.from && o.to === m.to && s.board[o.from] === p);
+        if (rivals.length) {
+            if (!rivals.some((o) => (o.from & 7) === (m.from & 7))) out += FILES[m.from & 7];
+            else if (!rivals.some((o) => (o.from >> 3) === (m.from >> 3))) out += 8 - (m.from >> 3);
+            else out += sqName(m.from);
+        }
+        out += (cap ? 'x' : '') + sqName(m.to);
+    }
+    if (inCheck(next, next.turn)) out += nextLegal.length ? '+' : '#';
+    return out;
+}
+
+function moveToSAN(s, m) {
+    const next = applyMove(s, m);
+    return sanFor(s, m, legalMoves(s), next, legalMoves(next));
+}
+
+// Dead position: no sequence of legal moves can mate. K v K, K+minor v K, and
+// bishops that all stand on one square colour. K+N v K+N is not dead.
+function insufficientMaterial(board) {
+    const minors = [];
+    board.forEach((p, sq) => {
+        if (p && p.toLowerCase() !== 'k') minors.push({ kind: p.toLowerCase(), sq });
+    });
+    if (minors.some((x) => x.kind !== 'b' && x.kind !== 'n')) return false;
+    if (minors.length <= 1) return true;
+    return minors.every((x) => x.kind === 'b' && squareShade(x.sq) === squareShade(minors[0].sq));
+}
+
+// Repetition key: placement, side to move, castling rights, and the en passant
+// square only when an en passant capture is actually legal (FIDE "same possible moves").
+function positionKey(s, legal) {
+    const ep = s.ep !== null && legal.some((m) =>
+        m.to === s.ep && s.board[m.from].toLowerCase() === 'p' && (m.from & 7) !== (m.to & 7));
+    return `${s.board.map((p) => p || '.').join('')} ${s.turn} ${s.castling} ${ep ? sqName(s.ep) : '-'}`;
+}
+
+// What the position says about the game: `end` is automatic (checkmate,
+// stalemate, dead position, fivefold, 75-move); `claims` are draws a player may
+// claim (threefold, 50-move). `reps` = times this position has occurred.
+function evaluate(s, reps = 1, legal = legalMoves(s)) {
+    if (!legal.length) {
+        return inCheck(s, s.turn)
+            ? { end: { type: 'checkmate', winner: opposite(s.turn) }, claims: [] }
+            : { end: { type: 'stalemate', winner: null }, claims: [] };
+    }
+    let type = null;
+    if (insufficientMaterial(s.board)) type = 'insufficient';
+    else if (reps >= 5) type = 'fivefold';
+    else if (s.halfmove >= 150) type = 'seventyfive';
+    if (type) return { end: { type, winner: null }, claims: [] };
+    const claims = [];
+    if (reps >= 3) claims.push('threefold');
+    if (s.halfmove >= 100) claims.push('fifty');
+    return { end: null, claims };
+}
+
+function material(board, color) {
+    let sum = 0;
+    for (const p of board) if (p && colorOf(p) === color) sum += VALUES[p.toLowerCase()];
+    return sum;
+}
+
+// ===== GAME (the persisted move list, replayed from the start position) =====
+// Parallel arrays: states[i] is the position after i plies; legals/keys match;
+// sans/caps/moves have one entry per ply.
+
+function createGame() {
+    const s = parseFEN(START_FEN);
+    const legal = legalMoves(s);
+    return { moves: [], states: [s], legals: [legal], keys: [positionKey(s, legal)], sans: [], caps: [] };
+}
+
+function tip(g) { return g.states[g.states.length - 1]; }
+
+// Play `m` if it is legal in the current position; false otherwise.
+function pushMove(g, m) {
+    const s = tip(g);
+    const legal = g.legals[g.legals.length - 1];
+    const mv = legal.find((o) => o.from === m.from && o.to === m.to && (o.promo || null) === (m.promo || null));
+    if (!mv) return false;
+    const next = applyMove(s, mv);
+    const nextLegal = legalMoves(next);
+    g.sans.push(sanFor(s, mv, legal, next, nextLegal));
+    g.caps.push(capturedPiece(s, mv)?.piece || null);
+    g.moves.push(moveToUci(mv));
+    g.states.push(next);
+    g.legals.push(nextLegal);
+    g.keys.push(positionKey(next, nextLegal));
+    return true;
+}
+
+function popMove(g) {
+    for (const k of ['moves', 'states', 'legals', 'keys', 'sans', 'caps']) g[k].pop();
+}
+
+// Replay UCI strings; null when any of them is malformed or illegal.
+function buildGame(ucis) {
+    const g = createGame();
+    for (const uci of ucis) {
+        const m = moveFromUci(uci);
+        if (!m || !pushMove(g, m)) return null;
+    }
+    return g;
+}
+
+function evaluateGame(g) {
+    const key = g.keys[g.keys.length - 1];
+    const reps = g.keys.filter((k) => k === key).length;
+    return evaluate(tip(g), reps, g.legals[g.legals.length - 1]);
+}
+
+// ===== STORAGE (one blob: a move and a tally update are one setItem) =====
+
+const STORAGE_KEY = 'chess_v1';
+const RECOVERY_KEY = STORAGE_KEY + '_recovery';
+const RESULT_TYPES = ['checkmate', 'stalemate', 'insufficient', 'fivefold', 'seventyfive',
+    'threefold', 'fifty', 'agreed', 'resign'];
+const DEFAULT_NAMES = ['Mase', 'Juno'];
+
+// Escape user-controlled text before it enters an innerHTML template.
+function escapeHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// A stored counter: a number or numeric string, else 0 (never NaN, never negative).
+function statNum(v) {
+    const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+    return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+}
+
+function cleanName(v, fallback) {
+    const name = typeof v === 'string' ? v.trim().slice(0, 20) : '';
+    return name || fallback;
+}
+
+// Validate a parsed blob and rebuild { app, game }; null when it is not ours to
+// use (wrong shape, or a move list that is illegal when replayed).
+function parseBlob(b) {
+    if (!b || typeof b !== 'object' || b.v !== 1) return null;
+    if (!Array.isArray(b.seats) || b.seats.length !== 2) return null;
+    if (b.seats.some((x) => !x || typeof x !== 'object' || typeof x.name !== 'string')) return null;
+    if (b.whiteSeat !== 0 && b.whiteSeat !== 1) return null;
+    if (!Array.isArray(b.moves) || b.moves.some((m) => typeof m !== 'string')) return null;
+    const r = b.result;
+    if (r != null && (typeof r !== 'object' || !RESULT_TYPES.includes(r.type)
+        || (r.winner !== null && r.winner !== 'w' && r.winner !== 'b'))) return null;
+    const g = buildGame(b.moves);
+    if (!g) return null;
+    return {
+        game: g,
+        app: {
+            seats: b.seats.map((x, i) => ({
+                name: cleanName(x.name, DEFAULT_NAMES[i]),
+                wins: statNum(x.wins), draws: statNum(x.draws), losses: statNum(x.losses)
+            })),
+            whiteSeat: b.whiteSeat,
+            result: r ? { type: r.type, winner: r.winner } : null,
+            counted: b.counted === true,
+            settings: { autoRotate: !!(b.settings && b.settings.autoRotate) }
+        }
+    };
+}
+
+function freshApp() {
+    return {
+        seats: DEFAULT_NAMES.map((name) => ({ name, wins: 0, draws: 0, losses: 0 })),
+        whiteSeat: 0, result: null, counted: false, settings: { autoRotate: false }
+    };
+}
+
+// canonicalBad: the canonical blob is unreadable, so writes divert to the
+// recovery key (read back in its place). recoveryBad: that copy is unreadable
+// too, so both are left alone and the page runs in memory. A refused write
+// (quota, blocked, localStorage null) is caught and reported once.
+let canonicalBad = false;
+let recoveryBad = false;
+let writeFailed = false;
+
+// { status: 'absent' | 'corrupt' | 'ok', value } for one key; `parse` rejects
+// a blob that parses but is not usable.
+function readKey(key, parse) {
+    let raw;
+    try { raw = localStorage.getItem(key); } catch { return { status: 'absent' }; }
+    if (raw === null) return { status: 'absent' };
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { return { status: 'corrupt' }; }
+    const value = parse(parsed);
+    return value ? { status: 'ok', value } : { status: 'corrupt' };
+}
+
+function loadStored() {
+    const stored = readKey(STORAGE_KEY, parseBlob);
+    if (stored.status !== 'corrupt') return stored.value || null;
+    const recovered = readKey(RECOVERY_KEY, parseBlob);
+    if (recovered.status === 'corrupt') {
+        canonicalBad = true;
+        recoveryBad = true;
+        alert(`⚠ Saved chess data "${STORAGE_KEY}" and "${RECOVERY_KEY}" could not be read - both look corrupted.\n\n` +
+              'Both copies are left untouched. This session keeps its data in memory only.');
+        return null;
+    }
+    canonicalBad = true;
+    alert(`⚠ Saved chess data "${STORAGE_KEY}" could not be read - it looks corrupted.\n\n` +
+          `The original is left untouched so it can be recovered. New data is saved separately under "${RECOVERY_KEY}".`);
+    return recovered.value || null;
+}
+
+function reportWriteFailure(err) {
+    if (writeFailed) return;
+    writeFailed = true;
+    alert(`⚠ This browser refused to save (${(err && err.name) || 'storage error'}).\n\n` +
+          'You can keep playing, but names, the game and the tally may not be kept.');
+}
+
+function snapshot() {
+    return {
+        v: 1,
+        seats: app.seats.map((x) => ({ name: x.name, wins: x.wins, draws: x.draws, losses: x.losses })),
+        whiteSeat: app.whiteSeat,
+        moves: game.moves.slice(),
+        result: app.result,
+        counted: app.counted,
+        settings: { autoRotate: app.settings.autoRotate }
+    };
+}
+
+function persist() {
+    if (recoveryBad) return;
+    let target = STORAGE_KEY;
+    if (canonicalBad) {
+        target = RECOVERY_KEY;
+        if (readKey(target, () => true).status === 'corrupt') {
+            recoveryBad = true;
+            return;
+        }
+    }
+    try {
+        localStorage.setItem(target, JSON.stringify(snapshot()));
+    } catch (err) {
+        reportWriteFailure(err);
+    }
+}
+
+// ===== APP STATE =====
+
+let app = freshApp();
+let game = createGame();
+let selected = null;      // square of the selected piece
+let pendingPromo = null;  // { from, to } waiting for a piece choice
+let flip = false;         // manual board flip (session only)
+let overlayHidden = false;
+
+const seatOf = (color) => (color === 'w' ? app.whiteSeat : 1 - app.whiteSeat);
+const nameOf = (color) => app.seats[seatOf(color)].name;
+
+// Count the finished game into the tally, once (`counted` is saved with it).
+function settleTally() {
+    if (!app.result || app.counted) return;
+    const w = app.result.winner;
+    if (w) {
+        app.seats[seatOf(w)].wins += 1;
+        app.seats[seatOf(opposite(w))].losses += 1;
+    } else {
+        app.seats[0].draws += 1;
+        app.seats[1].draws += 1;
+    }
+    app.counted = true;
+}
+
+function endGame(result) {
+    app.result = result;
+    settleTally();
+    selected = null;
+    pendingPromo = null;
+    overlayHidden = false;
+    persist();
+    render();
+}
+
+function init() {
+    const stored = loadStored();
+    if (stored) { app = stored.app; game = stored.game; }
+    // A finished game whose tally never reached storage is counted now.
+    const ended = evaluateGame(game).end;
+    if (!app.result && ended) app.result = ended;
+    if (app.result && !app.counted) { settleTally(); persist(); }
+    render();
+}
+
+// ===== ACTIONS =====
+
+function playMove(m) {
+    pushMove(game, m);
+    selected = null;
+    pendingPromo = null;
+    const ended = evaluateGame(game).end;
+    if (ended) { endGame(ended); return; }
+    persist();
+    render();
+}
+
+function tapSquare(sq) {
+    if (app.result || pendingPromo) return;
+    const s = tip(game);
+    if (selected !== null) {
+        const hits = game.legals[game.legals.length - 1].filter((m) => m.from === selected && m.to === sq);
+        if (hits.length && hits[0].promo) { pendingPromo = { from: selected, to: sq }; render(); return; }
+        if (hits.length) { playMove(hits[0]); return; }
+    }
+    const p = s.board[sq];
+    selected = sq !== selected && p && colorOf(p) === s.turn ? sq : null;
+    render();
+}
+
+function choosePromo(piece) {
+    if (!pendingPromo) return;
+    playMove({ from: pendingPromo.from, to: pendingPromo.to, promo: piece });
+}
+
+function cancelPromo() {
+    pendingPromo = null;
+    render();
+}
+
+function undo() {
+    if (app.result || !game.moves.length) return;
+    popMove(game);
+    selected = null;
+    pendingPromo = null;
+    persist();
+    render();
+}
+
+function resign() {
+    if (app.result) return;
+    const turn = tip(game).turn;
+    if (!confirm(`${nameOf(turn)}, resign this game?`)) return;
+    endGame({ type: 'resign', winner: opposite(turn) });
+}
+
+function offerDraw() {
+    if (app.result) return;
+    const turn = tip(game).turn;
+    if (!confirm(`${nameOf(turn)} offers a draw.\n\n${nameOf(opposite(turn))}, do you accept?`)) return;
+    endGame({ type: 'agreed', winner: null });
+}
+
+function claimDraw() {
+    if (app.result) return;
+    const claims = evaluateGame(game).claims;
+    if (claims.length) endGame({ type: claims[0], winner: null });
+}
+
+function newGameStart() {
+    app.whiteSeat = 1 - app.whiteSeat;
+    app.result = null;
+    app.counted = false;
+    game = createGame();
+    selected = null;
+    pendingPromo = null;
+    overlayHidden = false;
+}
+
+function newGame() {
+    if (!app.result && game.moves.length && !confirm('Abandon the current game? It will not count.')) return;
+    newGameStart();
+    persist();
+    render();
+}
+
+function dismissOverlay() {
+    overlayHidden = true;
+    render();
+}
+
+function renameSeat(i) {
+    const v = prompt('Player name:', app.seats[i].name);
+    if (v === null) return;
+    const name = cleanName(v, '');
+    if (!name) return;
+    app.seats[i].name = name;
+    persist();
+    render();
+}
+
+function flipBoard() {
+    flip = !flip;
+    render();
+}
+
+function toggleAutoRotate(on) {
+    app.settings.autoRotate = !!on;
+    persist();
+    render();
+}
+
+function resetStats() {
+    if (!confirm('Reset all wins, draws and losses for both players? This cannot be undone.')) return;
+    for (const x of app.seats) { x.wins = 0; x.draws = 0; x.losses = 0; }
+    // The recovery copy goes too, or it would be read back after the reset.
+    try {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(RECOVERY_KEY);
+        canonicalBad = false;
+        recoveryBad = false;
+    } catch (err) {
+        reportWriteFailure(err);
+    }
+    persist();
+    render();
+}
+
+// ===== RENDER =====
+
+const GLYPHS = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+const PIECE_NAMES = { k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
+const $ = (id) => document.getElementById(id);
+
+// U+FE0E keeps Android from drawing the pawn as an emoji.
+function glyph(p) {
+    return `<span class="pc ${colorOf(p)}">${GLYPHS[p.toLowerCase()]}︎</span>`;
+}
+
+function blackAtBottom() {
+    return (app.settings.autoRotate && tip(game).turn === 'b') !== flip;
+}
+
+function resultText(r) {
+    const winner = r.winner ? escapeHtml(nameOf(r.winner)) : '';
+    switch (r.type) {
+        case 'checkmate': return `Checkmate - ${winner} wins`;
+        case 'resign': return `${winner} wins - ${escapeHtml(nameOf(opposite(r.winner)))} resigned`;
+        case 'stalemate': return 'Stalemate - draw';
+        case 'insufficient': return 'Draw - insufficient material';
+        case 'fivefold': return 'Draw - fivefold repetition';
+        case 'seventyfive': return 'Draw - 75-move rule';
+        case 'threefold': return 'Draw claimed - threefold repetition';
+        case 'fifty': return 'Draw claimed - 50-move rule';
+        default: return 'Draw by agreement';
+    }
+}
+
+function renderBoard() {
+    const s = tip(game);
+    const legal = game.legals[game.legals.length - 1];
+    const targets = selected === null ? [] : legal.filter((m) => m.from === selected);
+    const last = game.moves.length ? moveFromUci(game.moves[game.moves.length - 1]) : null;
+    const checked = inCheck(s, s.turn) ? s.board.indexOf(cased('k', s.turn)) : -1;
+    const flipped = blackAtBottom();
+    const cells = [];
+    for (let dr = 0; dr < 8; dr++) {
+        for (let dc = 0; dc < 8; dc++) {
+            const r = flipped ? 7 - dr : dr;
+            const c = flipped ? 7 - dc : dc;
+            const sq = r * 8 + c;
+            const p = s.board[sq];
+            const hit = targets.find((m) => m.to === sq);
+            const cls = ['sq', squareShade(sq) ? 'd' : 'l'];
+            if (sq === selected) cls.push('sel');
+            if (hit) cls.push('target');
+            if (hit && capturedPiece(s, hit)) cls.push('cap');
+            if (last && (sq === last.from || sq === last.to)) cls.push('last');
+            if (sq === checked) cls.push('check');
+            const label = (p ? `${colorOf(p) === 'w' ? 'white' : 'black'} ${PIECE_NAMES[p.toLowerCase()]} on ` : '') + sqName(sq);
+            cells.push(`<button class="${cls.join(' ')}" aria-label="${label}" onclick="tapSquare(${sq})">` +
+                (dc === 0 ? `<span class="lab rk">${8 - r}</span>` : '') +
+                (dr === 7 ? `<span class="lab fl">${FILES[c]}</span>` : '') +
+                (p ? glyph(p) : '') + '</button>');
+        }
+    }
+    $('board').innerHTML = cells.join('');
+}
+
+function stripHtml(color) {
+    const seat = seatOf(color);
+    const taken = game.caps.filter((p) => p && colorOf(p) === opposite(color));
+    taken.sort((a, b) => VALUES[b.toLowerCase()] - VALUES[a.toLowerCase()]);
+    const board = tip(game).board;
+    const lead = material(board, color) - material(board, opposite(color));
+    return `<span class="dot ${color}"></span>` +
+        `<button class="name" onclick="renameSeat(${seat})">${escapeHtml(app.seats[seat].name)}</button>` +
+        `<span class="side">${color === 'w' ? 'White' : 'Black'}</span>` +
+        `<span class="caps">${taken.map(glyph).join('')}</span>` +
+        `<span class="adv">${lead > 0 ? '+' + lead : ''}</span>`;
+}
+
+function renderStrips() {
+    const bottom = blackAtBottom() ? 'b' : 'w';
+    const turn = tip(game).turn;
+    for (const [id, color] of [['stripTop', opposite(bottom)], ['stripBottom', bottom]]) {
+        $(id).innerHTML = stripHtml(color);
+        $(id).className = 'strip' + (!app.result && turn === color ? ' active' : '');
+    }
+}
+
+function renderPanel() {
+    const s = tip(game);
+    const ev = evaluateGame(game);
+    $('status').innerHTML = app.result
+        ? resultText(app.result)
+        : `<span class="dot ${s.turn}"></span>${escapeHtml(nameOf(s.turn))} to move (${s.turn === 'w' ? 'White' : 'Black'})` +
+          (inCheck(s, s.turn) ? ' - check!' : '');
+    const rows = [];
+    for (let i = 0; i < game.sans.length; i += 2) {
+        const cur = (j) => (j === game.sans.length - 1 ? ' class="cur"' : '');
+        rows.push(`<span class="n">${i / 2 + 1}.</span><span${cur(i)}>${escapeHtml(game.sans[i])}</span>` +
+            `<span${cur(i + 1)}>${i + 1 < game.sans.length ? escapeHtml(game.sans[i + 1]) : ''}</span>`);
+    }
+    const list = $('moves');
+    list.innerHTML = rows.join('');
+    list.scrollTop = list.scrollHeight;
+    $('undoBtn').disabled = !!app.result || !game.moves.length;
+    $('drawBtn').disabled = !!app.result;
+    $('resignBtn').disabled = !!app.result;
+    $('claimBtn').hidden = !!app.result || !ev.claims.length;
+    $('claimBtn').textContent = ev.claims[0] === 'fifty' ? 'Claim draw (50-move rule)' : 'Claim draw (threefold repetition)';
+    $('autoRotate').checked = app.settings.autoRotate;
+    const head = '<tr><th></th><th>Won</th><th>Drawn</th><th>Lost</th></tr>';
+    $('stats').innerHTML = '<table>' + head + app.seats.map((x, i) =>
+        `<tr><td><button class="name" onclick="renameSeat(${i})">${escapeHtml(x.name)}</button></td>` +
+        `<td>${x.wins}</td><td>${x.draws}</td><td>${x.losses}</td></tr>`).join('') + '</table>';
+}
+
+function renderOverlays() {
+    $('promo').hidden = !pendingPromo;
+    if (pendingPromo) {
+        const color = tip(game).turn;
+        $('promoChoices').innerHTML = 'qrbn'.split('').map((k) =>
+            `<button aria-label="${PIECE_NAMES[k]}" onclick="choosePromo('${k}')">${glyph(cased(k, color))}</button>`).join('');
+    }
+    $('gameOver').hidden = !app.result || overlayHidden;
+    if (app.result) $('gameOverText').innerHTML = resultText(app.result);
+}
+
+function render() {
+    renderBoard();
+    renderStrips();
+    renderPanel();
+    renderOverlays();
+}
+
+init();
+</script>
+</body>
+</html>

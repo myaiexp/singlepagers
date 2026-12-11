@@ -15,10 +15,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO_ROOT, PALAUTE_PATH, YATZY_PATH } from './pages.mjs';
+import { REPO_ROOT, PALAUTE_PATH, YATZY_PATH, CHESS_PATH } from './pages.mjs';
 
 const palauteHtml = readFileSync(PALAUTE_PATH, 'utf8');
 const yatzyHtml = readFileSync(YATZY_PATH, 'utf8');
+const chessHtml = readFileSync(CHESS_PATH, 'utf8');
 const exceljsDoc = readFileSync(join(REPO_ROOT, 'docs', 'exceljs.md'), 'utf8');
 
 function cspContent(html, file) {
@@ -54,11 +55,18 @@ test("yatzy.html's CSP script-src is 'self' 'unsafe-inline' only, exactly", () =
   );
 });
 
+test("chess.html's CSP is 'self' 'unsafe-inline' only, exactly", () => {
+  assert.equal(
+    cspContent(chessHtml, 'chess.html'),
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'",
+  );
+});
+
 // The exact CSP strings above already fail an allowlist edit. This pins the
 // warning next to the tag, so deleting the explanation and "updating the test
 // to match" a wider policy are two separate failures.
 test('CSP comments name the injected Cloudflare beacon and say it must stay blocked', () => {
-  for (const [file, html] of [['palaute.html', palauteHtml], ['yatzy.html', yatzyHtml]]) {
+  for (const [file, html] of [['palaute.html', palauteHtml], ['yatzy.html', yatzyHtml], ['chess.html', chessHtml]]) {
     const comment = cspComment(html, file);
     assert.match(
       comment,

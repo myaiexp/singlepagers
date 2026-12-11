@@ -6,3 +6,4 @@ import { dirname, join } from 'node:path';
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const YATZY_PATH = join(REPO_ROOT, 'yatzy.html');
 export const PALAUTE_PATH = join(REPO_ROOT, 'palaute.html');
+export const CHESS_PATH = join(REPO_ROOT, 'chess.html');

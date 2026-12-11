@@ -54,12 +54,15 @@ as `loadError`.
 - `createExcelJSStub()` in `test/palaute-fixtures.mjs` is shared by the
   Excel-export tests.
 
-Paths come from `test/pages.mjs` (`YATZY_PATH`, `PALAUTE_PATH`, `REPO_ROOT`).
+Paths come from `test/pages.mjs` (`YATZY_PATH`, `PALAUTE_PATH`, `CHESS_PATH`, `REPO_ROOT`).
 `test/yatzy-fixtures.mjs` has `scorecardTotalling(run, upper, lower)`, built
 from the page's own `scoreCategories`: fixtures read the data model from the
 loaded page (`scoreCategories`, `FREETEXT`) rather than restating ids.
 
 `test/palaute-keyboard.test.mjs` is the reference for event-wiring tests.
+`test/chess-*.test.mjs` cover chess.html: perft counts through the page's own
+`legalMoves` / `applyMove`, SAN and game-end rules, storage, and tap wiring;
+`test/chess-fixtures.mjs` has `loadChess` and `perftFor`.
 
 ## Coverage gate
 

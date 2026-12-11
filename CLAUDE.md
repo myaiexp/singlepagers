@@ -5,6 +5,7 @@
 ## Apps
 
 - `yatzy.html` — 2-player Finnish Yatzy scorecard with persistent per-seat statistics. Live at https://mase.fi/yatzy.html
+- `chess.html` — 2-player same-screen (hot-seat) chess with full rules, SAN move list, undo, and a persistent per-seat win/draw/loss tally. Live at https://mase.fi/chess.html
 - `palaute.html` — operator-driven Finnish event-feedback entry for *Työhyvinvoinnin huipulla 2026* (attendance, ratings, recommend, four free-text fields with a fuzzy-bigram suggestion engine, review/edit, Excel/JSON export). Live at https://mase.fi/palaute.html
 
 ## Key Patterns
@@ -13,7 +14,7 @@
 - No build process or external dependencies (ExcelJS in palaute.html is the one optional exception)
 - All logic, styles, and markup in one file per app
 - UI is rendered via `innerHTML` template literals — every user-controlled value must go through that file's `escapeHtml()` helper
-- palaute.html's CSP allows `script-src 'self' 'unsafe-inline'` plus cdnjs (it needs ExcelJS); yatzy.html's allows `'self' 'unsafe-inline'` only. Both are `<meta http-equiv="Content-Security-Policy">` tags near the top of each file. The mase.fi nginx `sub_filter` injects the Cloudflare Insights beacon (`static.cloudflareinsights.com`) into every HTML response; these meta policies must keep blocking it, and the console violation is expected.
+- palaute.html's CSP allows `script-src 'self' 'unsafe-inline'` plus cdnjs (it needs ExcelJS); yatzy.html's and chess.html's allow `'self' 'unsafe-inline'` only. Each is a `<meta http-equiv="Content-Security-Policy">` tag near the top of each file. The mase.fi nginx `sub_filter` injects the Cloudflare Insights beacon (`static.cloudflareinsights.com`) into every HTML response; these meta policies must keep blocking it, and the console violation is expected.
 
 ## Deploy
 
@@ -67,6 +68,6 @@ runs each page's inline script under `node:vm` against a fake DOM, with shared
 `captureDownloads`, `queueTimers`, `spyOn`), event
 `dispatch`, and page paths in `test/pages.mjs`. Coverage gate, from an empty
 `.coverage/`: `NODE_V8_COVERAGE=.coverage node --test test/*.test.mjs && node test/coverage.mjs`
-(floors in `test/coverage.mjs`: palaute functions 100% / blocks 98%, yatzy
+(floors in `test/coverage.mjs`: chess functions 100% / blocks 98%, palaute functions 100% / blocks 98%, yatzy
 functions 96% / blocks 94%). Harness, coverage rationale, and the manual
 `test/smoke.html` check: [`docs/testing.md`](docs/testing.md).
