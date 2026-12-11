@@ -89,6 +89,10 @@
         }
         .moves .n { color: var(--muted); }
         .moves .cur { color: var(--accent); font-weight: 700; }
+        .moves small { color: var(--muted); font-size: 0.72rem; opacity: 0.8; }
+        .clock { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 0.9rem; margin-left: auto; }
+        .board.paused { opacity: 0.4; pointer-events: none; }
+        .times { color: var(--muted); font-size: 0.9rem; line-height: 1.5; }
         .actions { display: flex; flex-wrap: wrap; gap: 8px; }
         button.act {
             flex: 1 1 auto; padding: 10px 12px; border-radius: 8px; border: 0; cursor: pointer;
@@ -137,6 +141,7 @@
         </div>
         <div class="actions">
             <button class="act" id="undoBtn" onclick="undo()">Undo</button>
+            <button class="act" id="pauseBtn" onclick="togglePause()">Pause</button>
             <button class="act" id="flipBtn" onclick="flipBoard()">Flip board</button>
             <button class="act" id="drawBtn" onclick="offerDraw()">Offer draw</button>
             <button class="act danger" id="resignBtn" onclick="resign()">Resign</button>
@@ -160,6 +165,7 @@
 <div class="overlay" id="gameOver" hidden>
     <div class="dialog">
         <h2 id="gameOverText"></h2>
+        <div class="times" id="gameOverTimes"></div>
         <div class="actions">
             <button class="act primary" id="overNew" onclick="newGame()">New game</button>
             <button class="act" onclick="dismissOverlay()">View board</button>
@@ -454,18 +460,18 @@ function material(board, color) {
 
 // ===== GAME (the persisted move list, replayed from the start position) =====
 // Parallel arrays: states[i] is the position after i plies; legals/keys match;
-// sans/caps/moves have one entry per ply.
+// sans/caps/moves/times have one entry per ply (times: ms the move took).
 
 function createGame() {
     const s = parseFEN(START_FEN);
     const legal = legalMoves(s);
-    return { moves: [], states: [s], legals: [legal], keys: [positionKey(s, legal)], sans: [], caps: [] };
+    return { moves: [], states: [s], legals: [legal], keys: [positionKey(s, legal)], sans: [], caps: [], times: [] };
 }
 
 function tip(g) { return g.states[g.states.length - 1]; }
 
 // Play `m` if it is legal in the current position; false otherwise.
-function pushMove(g, m) {
+function pushMove(g, m, ms = 0) {
     const s = tip(g);
     const legal = g.legals[g.legals.length - 1];
     const mv = legal.find((o) => o.from === m.from && o.to === m.to && (o.promo || null) === (m.promo || null));
@@ -475,22 +481,26 @@ function pushMove(g, m) {
     g.sans.push(sanFor(s, mv, legal, next, nextLegal));
     g.caps.push(capturedPiece(s, mv)?.piece || null);
     g.moves.push(moveToUci(mv));
+    g.times.push(ms);
     g.states.push(next);
     g.legals.push(nextLegal);
     g.keys.push(positionKey(next, nextLegal));
     return true;
 }
 
+// Take back one ply; returns the ms that ply took.
 function popMove(g) {
-    for (const k of ['moves', 'states', 'legals', 'keys', 'sans', 'caps']) g[k].pop();
+    const ms = g.times[g.times.length - 1];
+    for (const k of ['moves', 'states', 'legals', 'keys', 'sans', 'caps', 'times']) g[k].pop();
+    return ms;
 }
 
 // Replay UCI strings; null when any of them is malformed or illegal.
-function buildGame(ucis) {
+function buildGame(ucis, times = []) {
     const g = createGame();
-    for (const uci of ucis) {
+    for (const [i, uci] of ucis.entries()) {
         const m = moveFromUci(uci);
-        if (!m || !pushMove(g, m)) return null;
+        if (!m || !pushMove(g, m, times[i])) return null;
     }
     return g;
 }
@@ -537,7 +547,10 @@ function parseBlob(b) {
     const r = b.result;
     if (r != null && (typeof r !== 'object' || !RESULT_TYPES.includes(r.type)
         || (r.winner !== null && r.winner !== 'w' && r.winner !== 'b'))) return null;
-    const g = buildGame(b.moves);
+    // Times never make a blob corrupt: a list of the wrong length is dropped,
+    // and any entry that is not a number reads as 0.
+    const times = Array.isArray(b.times) && b.times.length === b.moves.length ? b.times.map(statNum) : [];
+    const g = buildGame(b.moves, times);
     if (!g) return null;
     return {
         game: g,
@@ -549,6 +562,8 @@ function parseBlob(b) {
             whiteSeat: b.whiteSeat,
             result: r ? { type: r.type, winner: r.winner } : null,
             counted: b.counted === true,
+            running: statNum(b.running),
+            banked: { w: statNum(b.banked && b.banked.w), b: statNum(b.banked && b.banked.b) },
             settings: { autoRotate: !!(b.settings && b.settings.autoRotate) }
         }
     };
@@ -557,7 +572,7 @@ function parseBlob(b) {
 function freshApp() {
     return {
         seats: DEFAULT_NAMES.map((name) => ({ name, wins: 0, draws: 0, losses: 0 })),
-        whiteSeat: 0, result: null, counted: false, settings: { autoRotate: false }
+        whiteSeat: 0, result: null, counted: false, running: 0, banked: { w: 0, b: 0 }, settings: { autoRotate: false }
     };
 }
 
@@ -613,11 +628,15 @@ function snapshot() {
         moves: game.moves.slice(),
         result: app.result,
         counted: app.counted,
+        times: game.times.slice(),
+        running: Math.floor(app.running),
+        banked: { w: Math.floor(app.banked.w), b: Math.floor(app.banked.b) },
         settings: { autoRotate: app.settings.autoRotate }
     };
 }
 
 function persist() {
+    accrue();
     if (recoveryBad) return;
     let target = STORAGE_KEY;
     if (canonicalBad) {
@@ -642,6 +661,75 @@ let selected = null;      // square of the selected piece
 let pendingPromo = null;  // { from, to } waiting for a piece choice
 let flip = false;         // manual board flip (session only)
 let overlayHidden = false;
+let paused = false;       // clocks stopped and board locked (session only)
+
+// ===== CLOCKS =====
+// A count-up thinking clock per side. app.running is the ms the side to move has
+// spent on the current ply; clock.last is when it was last topped up (null while
+// stopped). Time is summed from deltas, never from timestamps kept across a
+// reload, and one step is capped so a sleeping device cannot add hours.
+const MAX_STEP = 10000;
+const clock = { last: null, timer: null };
+function nowMs() { return Date.now(); }
+
+function accrue() {
+    if (clock.last === null) return;
+    const t = nowMs();
+    app.running += Math.min(Math.max(t - clock.last, 0), MAX_STEP);
+    clock.last = t;
+}
+
+// Run the clock only while the game is on, not paused, and the page is visible.
+function syncClock() {
+    if (!app.result && !paused && !document.hidden) {
+        if (clock.last === null) { clock.last = nowMs(); clock.timer = setInterval(tick, 1000); }
+    } else if (clock.last !== null) {
+        accrue();
+        clock.last = null;
+        clearInterval(clock.timer);
+        clock.timer = null;
+    }
+}
+
+function fmtTime(ms) {
+    const s = Math.floor(ms / 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    const h = Math.floor(s / 3600);
+    return (h ? `${h}:${pad(Math.floor(s / 60) % 60)}` : String(Math.floor(s / 60))) + ':' + pad(s % 60);
+}
+
+// Total ms for a side: its finished plies, its bank (time that no longer sits
+// on a ply, from undo) and the ply it is thinking on.
+function playerMs(color) {
+    const done = game.times.filter((_, i) => i % 2 === (color === 'w' ? 0 : 1)).reduce((a, b) => a + b, 0);
+    return done + app.banked[color] + (tip(game).turn === color ? app.running : 0);
+}
+
+function updateClocks() {
+    for (const c of ['w', 'b']) $('clock-' + c).textContent = fmtTime(playerMs(c));
+}
+
+function tick() {
+    accrue();
+    updateClocks();
+}
+
+function togglePause() {
+    if (app.result) return;
+    accrue();
+    paused = !paused;
+    if (paused) persist();
+    render();
+}
+
+function onVisibility() {
+    if (document.hidden) { accrue(); persist(); }
+    render();
+}
+
+function onPageHide() {
+    persist();
+}
 
 const seatOf = (color) => (color === 'w' ? app.whiteSeat : 1 - app.whiteSeat);
 const nameOf = (color) => app.seats[seatOf(color)].name;
@@ -677,13 +765,17 @@ function init() {
     const ended = evaluateGame(game).end;
     if (!app.result && ended) app.result = ended;
     if (app.result && !app.counted) { settleTally(); persist(); }
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
     render();
 }
 
 // ===== ACTIONS =====
 
 function playMove(m) {
-    pushMove(game, m);
+    accrue();
+    pushMove(game, m, Math.floor(app.running));
+    app.running = 0;
     selected = null;
     pendingPromo = null;
     const ended = evaluateGame(game).end;
@@ -693,7 +785,7 @@ function playMove(m) {
 }
 
 function tapSquare(sq) {
-    if (app.result || pendingPromo) return;
+    if (app.result || pendingPromo || paused) return;
     const s = tip(game);
     if (selected !== null) {
         const hits = game.legals[game.legals.length - 1].filter((m) => m.from === selected && m.to === sq);
@@ -706,7 +798,7 @@ function tapSquare(sq) {
 }
 
 function choosePromo(piece) {
-    if (!pendingPromo) return;
+    if (!pendingPromo || paused) return;
     playMove({ from: pendingPromo.from, to: pendingPromo.to, promo: piece });
 }
 
@@ -717,7 +809,11 @@ function cancelPromo() {
 
 function undo() {
     if (app.result || !game.moves.length) return;
-    popMove(game);
+    accrue();
+    // The running ms belong to the side on move (the undoer's opponent): bank
+    // them. The undone ply's ms become the running ply of the side that resumes.
+    app.banked[tip(game).turn] += app.running;
+    app.running = popMove(game);
     selected = null;
     pendingPromo = null;
     persist();
@@ -748,6 +844,12 @@ function newGameStart() {
     app.whiteSeat = 1 - app.whiteSeat;
     app.result = null;
     app.counted = false;
+    app.running = 0;
+    app.banked = { w: 0, b: 0 };
+    clock.last = null;
+    clearInterval(clock.timer);
+    clock.timer = null;
+    paused = false;
     game = createGame();
     selected = null;
     pendingPromo = null;
@@ -874,7 +976,8 @@ function stripHtml(color) {
         `<button class="name" onclick="renameSeat(${seat})">${escapeHtml(app.seats[seat].name)}</button>` +
         `<span class="side">${color === 'w' ? 'White' : 'Black'}</span>` +
         `<span class="caps">${taken.map(glyph).join('')}</span>` +
-        `<span class="adv">${lead > 0 ? '+' + lead : ''}</span>`;
+        `<span class="adv">${lead > 0 ? '+' + lead : ''}</span>` +
+        `<span class="clock" id="clock-${color}">${fmtTime(playerMs(color))}</span>`;
 }
 
 function renderStrips() {
@@ -891,18 +994,22 @@ function renderPanel() {
     const ev = evaluateGame(game);
     $('status').innerHTML = app.result
         ? resultText(app.result)
-        : `<span class="dot ${s.turn}"></span>${escapeHtml(nameOf(s.turn))} to move (${s.turn === 'w' ? 'White' : 'Black'})` +
+        : (paused ? 'Paused - ' : '') + `<span class="dot ${s.turn}"></span>${escapeHtml(nameOf(s.turn))} to move (${s.turn === 'w' ? 'White' : 'Black'})` +
           (inCheck(s, s.turn) ? ' - check!' : '');
     const rows = [];
     for (let i = 0; i < game.sans.length; i += 2) {
         const cur = (j) => (j === game.sans.length - 1 ? ' class="cur"' : '');
-        rows.push(`<span class="n">${i / 2 + 1}.</span><span${cur(i)}>${escapeHtml(game.sans[i])}</span>` +
-            `<span${cur(i + 1)}>${i + 1 < game.sans.length ? escapeHtml(game.sans[i + 1]) : ''}</span>`);
+        const item = (j) => (j < game.sans.length
+            ? `<span${cur(j)}>${escapeHtml(game.sans[j])} <small>${fmtTime(game.times[j])}</small></span>` : '<span></span>');
+        rows.push(`<span class="n">${i / 2 + 1}.</span>${item(i)}${item(i + 1)}`);
     }
     const list = $('moves');
     list.innerHTML = rows.join('');
     list.scrollTop = list.scrollHeight;
     $('undoBtn').disabled = !!app.result || !game.moves.length;
+    $('pauseBtn').disabled = !!app.result;
+    $('pauseBtn').textContent = paused ? 'Resume' : 'Pause';
+    $('board').className = 'board' + (paused ? ' paused' : '');
     $('drawBtn').disabled = !!app.result;
     $('resignBtn').disabled = !!app.result;
     $('claimBtn').hidden = !!app.result || !ev.claims.length;
@@ -922,7 +1029,11 @@ function renderOverlays() {
             `<button aria-label="${PIECE_NAMES[k]}" onclick="choosePromo('${k}')">${glyph(cased(k, color))}</button>`).join('');
     }
     $('gameOver').hidden = !app.result || overlayHidden;
-    if (app.result) $('gameOverText').innerHTML = resultText(app.result);
+    if (app.result) {
+        $('gameOverText').innerHTML = resultText(app.result);
+        const [w, b] = [playerMs('w'), playerMs('b')];
+        $('gameOverTimes').innerHTML = `${escapeHtml(nameOf('w'))}: ${fmtTime(w)}<br>${escapeHtml(nameOf('b'))}: ${fmtTime(b)}<br>Game time: ${fmtTime(w + b)}`;
+    }
 }
 
 function render() {
@@ -930,6 +1041,7 @@ function render() {
     renderStrips();
     renderPanel();
     renderOverlays();
+    syncClock();
 }
 
 init();

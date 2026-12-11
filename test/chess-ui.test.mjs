@@ -53,7 +53,7 @@ test('captures show a ring, and the captured piece and material lead are shown',
   assert.match(g.el('stripBottom').innerHTML, /\+1/);
   assert.match(g.el('stripBottom').innerHTML, /class="pc b">♟︎/);
   assert.doesNotMatch(g.el('stripTop').innerHTML, /\+1/);
-  assert.match(g.el('moves').innerHTML, /1\.<\/span><span[^>]*>e4<\/span><span[^>]*>d5<\/span>/);
+  assert.match(g.el('moves').innerHTML, /1\.<\/span><span>e4 <small>0:00<\/small><\/span><span>d5 <small>/);
   assert.match(g.el('moves').innerHTML, /2\.<\/span><span class="cur">exd5/);
 });
 
@@ -222,6 +222,6 @@ test('the move list and tally render for a loaded game, and the checkbox follows
     v: 1, seats: [{ name: 'A', wins: 0, draws: 0, losses: 0 }, { name: 'B', wins: 0, draws: 0, losses: 0 }],
     whiteSeat: 1, moves: ['e2e4', 'e7e5', 'g1f3'], result: null, counted: false, settings: { autoRotate: true } }) } });
   assert.equal(g.el('autoRotate').checked, true);
-  assert.match(g.el('moves').innerHTML, /2\.<\/span><span class="cur">Nf3<\/span><span><\/span>/);
+  assert.match(g.el('moves').innerHTML, /2\.<\/span><span class="cur">Nf3 <small>0:00<\/small><\/span><span><\/span>/);
   assert.match(g.el('status').innerHTML, /A to move \(Black\)/);
 });
