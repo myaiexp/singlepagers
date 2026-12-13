@@ -1,6 +1,7 @@
 // Page-surface tests: publish, stream, results, delete, request checks and routing.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { request as httpRequest } from 'node:http';
 import { startRelay, req, openSse, until, ROOM, ROOM2, envelope, PAGE } from './relay-harness.mjs';
 
 const cleanups = [];
@@ -170,12 +171,25 @@ test('DELETE removes the room and ends its stream; pending command answers page 
   assert.equal(again.status, 404);
 });
 
-test('raw-path routing: /page/rooms/%2e%2e/x and /page/../agent/rooms are 404', async () => {
+test('raw-path routing: /page/rooms/%2e%2e/x is 404', async () => {
   const r = await relay();
-  for (const p of ['/page/rooms/%2e%2e/x', '/page/../agent/rooms', '/page/rooms/short', '/agent/', '/page/rooms/' + ROOM + '/extra']) {
+  for (const p of ['/page/rooms/%2e%2e/x', '/page/rooms/short', '/page/rooms/' + ROOM + '/extra']) {
     const x = await req(r.url + p, { headers: { Origin: 'https://mase.fi' } });
     assert.equal(x.status, 404, p);
   }
+});
+
+// A URL string would be normalised by the client before sending; an options
+// object sends the dot segments as-is, which is what nginx or curl --path-as-is can do.
+test('raw-path routing: a literal /page/../agent/rooms path is 404, never the agent route', async () => {
+  const r = await relay();
+  const status = await new Promise((resolve, reject) => {
+    const x = httpRequest({ host: '127.0.0.1', port: r.port, path: '/page/../agent/rooms', agent: false,
+      headers: { Host: `127.0.0.1:${r.port}` } }, (res) => { res.resume(); resolve(res.statusCode); });
+    x.on('error', reject);
+    x.end();
+  });
+  assert.equal(status, 404);
 });
 
 test('unknown path 404, wrong method 405, query string ignored for routing', async () => {

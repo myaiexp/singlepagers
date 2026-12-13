@@ -1,5 +1,6 @@
 // createRelay: wires store, streams, commands, route table and the sweep timer.
 import { createServer } from 'node:http';
+import { agentRoutes } from './agent-routes.mjs';
 import { createCommands } from './commands.mjs';
 import { fail, matchRoute } from './http-util.mjs';
 import { pageRoutes } from './page-routes.mjs';
@@ -21,9 +22,9 @@ export function createRelay({
   const store = createRoomStore({ now, maxRooms, idleMs });
   const commands = createCommands({ timeoutMs: commandTimeoutMs });
   const streams = createStreams({ keepaliveMs, onState: (id, open) => store.setStreamOpen(id, open) });
-  const deps = { store, streams, commands, origin, bodyCap, waitMaxMs };
-  // Task 3 appends agentRoutes(deps) here; until then /agent/ matches nothing and is 404.
-  const routes = [...pageRoutes(deps)];
+  const waiters = new Set();
+  const deps = { store, streams, commands, origin, bodyCap, waitMaxMs, waiters };
+  const routes = [...pageRoutes(deps), ...agentRoutes(deps)];
 
   const server = createServer(async (req, res) => {
     const path = req.url.split('?')[0];
@@ -45,6 +46,7 @@ export function createRelay({
 
   async function close() {
     clearInterval(sweeper);
+    for (const w of [...waiters]) w.release(true);
     streams.closeAll();
     commands.closeAll();
     await new Promise((resolve) => {
@@ -53,5 +55,5 @@ export function createRelay({
     });
   }
 
-  return { server, store, commands, streams, close };
+  return { server, store, commands, streams, waiters, close };
 }
