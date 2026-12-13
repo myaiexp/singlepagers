@@ -12,8 +12,8 @@ import { YATZY_PATH } from './pages.mjs';
 
 // Load the page script with a synchronous setTimeout so rollDice()'s deferred callback
 // (where the dice settle and the scorecard renders) runs inline — the dom-stub's default
-// setTimeout is a no-op that would skip the roll body. init()'s opening roll therefore
-// also settles, so the test spies renderScorecard after that first roll has already run.
+// setTimeout is a no-op that would skip the roll body. init() rolls nothing, so the
+// test's own roll is the first one renderScorecard is spied across.
 function loadGame() {
   const { sandbox } = loadPage(YATZY_PATH, {
     patch(s) {

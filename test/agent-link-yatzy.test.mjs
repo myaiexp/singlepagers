@@ -46,8 +46,10 @@ async function boot(t, seat = '1') {
   return { relay, page, id, command, get };
 }
 
-// The human (seat 0) scores the first open category, which hands the turn to the agent.
+// The human (seat 0) rolls (a turn starts unrolled), then scores chance, which hands the turn to the agent.
 async function humanScores(page) {
+  page.run('rollDice()');
+  await until(() => settled(page), 3000);
   page.run("scoreCategory('chance')");
   await until(() => page.run('currentSeatNo') === 2);
   await until(() => settled(page), 3000);
@@ -61,7 +63,13 @@ test('agent plays seat 1 for a full turn: roll, keep, roll, score; events show t
   assert.deepEqual(w.json.due.map((d) => d.id), [id]);
   const gameId = w.json.due[0].gameId;
   const run = (action, args) => command({ seat: 1, action, args, gameId });
-  let out = await run('keep', { dice: [0, 1] });
+  assert.equal(w.json.due[0].state.rolled, false, 'the agent starts its turn with nothing rolled');
+  let out = await run('score', { category: 'chance' });
+  assert.deepEqual([out.json.ok, out.json.error], [false, 'nothing rolled']);
+  out = await run('roll');
+  assert.equal(out.json.ok, true, JSON.stringify(out.json));
+  assert.equal(out.json.room.state.rollsLeft, 2);
+  out = await run('keep', { dice: [0, 1] });
   assert.equal(out.json.ok, true, JSON.stringify(out.json));
   out = await run('roll');
   assert.equal(out.json.ok, true, JSON.stringify(out.json));
@@ -79,19 +87,20 @@ test('agent plays seat 1 for a full turn: roll, keep, roll, score; events show t
   assert.equal(kinds.at(-1), '1:score');
 });
 
-test('the agent is woken only after its automatic first roll has settled', async (t) => {
+test('the agent is woken at its turn start with nothing rolled', async (t) => {
   const { page, id, get } = await boot(t);
-  page.run("scoreCategory('chance')");
-  // The roll for seat 1 starts at once; the room must not be due while it is still rolling.
-  assert.equal(page.run('isRolling'), true);
-  const early = (await get('/agent/wait?after=0&timeout=0')).json;
-  assert.deepEqual(early.due, []);
+  await humanScores(page);
+  // No automatic roll for seat 1: the page is idle and the room is due as soon as it has reported.
+  assert.equal(page.run('isRolling'), false);
+  assert.equal(page.run('hasRolled'), false);
   const w = await get('/agent/wait?after=0&timeout=5');
   assert.deepEqual(w.json.due.map((d) => d.id), [id]);
   const room = w.json.due[0];
   assert.equal(room.state.rolling, false);
+  assert.equal(room.state.rolled, false);
+  assert.equal(room.state.rollsLeft, 3);
   assert.equal(room.turn, 1);
-  assert.ok(room.events.some((e) => e.type === 'roll' && e.seat === 1 && e.rollNo === 1));
+  assert.ok(!room.events.some((e) => e.type === 'roll' && e.seat === 1));
 });
 
 test('a second tab replaces the first: the first shows open in another tab and stops executing', async (t) => {

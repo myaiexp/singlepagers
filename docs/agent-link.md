@@ -108,8 +108,10 @@ reconnect, and the new `boot` tells agents to start over from `after=0`.
   {dice:[0-4…]}`, which sets the held set exactly and is not a toggle; and
   `score {category}`.
 - A yatzy `score` result's `room` already shows the next seat's turn with
-  `state.rolling` true. `scoreCategory` passes the turn and starts the next
-  automatic roll synchronously.
+  `state.rolled` false: no turn starts with an automatic roll. The next seat's
+  first roll is a press, or the agent's own `roll`; `score` before it answers
+  `nothing rolled`. Until then the page keeps the last seat's final dice on
+  the board, dimmed, with a caption naming what they scored.
 
 **Page errors** (200 with `ok: false`), checked in this order: `not your
 seat`, `game over`, `stale game`, `not your turn`, then `paused` (chess) or

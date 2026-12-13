@@ -124,9 +124,8 @@ export function createDocument() {
 // Build a vm sandbox with the browser globals the pages under test (yatzy.html, palaute.html) use.
 // setTimeout is a no-op: load-time smoke only cares about synchronous top-level code,
 // and firing dice-animation callbacks would need far more DOM fidelity. A clean
-// yatzy boot therefore leaves isRolling true (init's opening roll starts but never
-// settles); tests that call rollDice after load must fire or replace setTimeout,
-// or reset isRolling.
+// yatzy boot rolls nothing (every first roll is a press), but a test that calls
+// rollDice must fire or replace setTimeout to see it settle, or reset isRolling.
 // ECMAScript builtins (Math/JSON/Date/crypto) are copied in — vm contexts do not
 // inherit them, and seat-id generation / scoring need them.
 export function createSandbox(seed) {

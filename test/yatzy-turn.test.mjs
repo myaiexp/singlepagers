@@ -23,7 +23,7 @@ function loadGame() {
       ({ timers, flush } = queueTimers(s));
     },
   });
-  // Drop init's opening roll if it queued one, and pin a known pre-roll state.
+  // Pin a known pre-roll state (init no longer rolls, but stay robust to queued timers).
   timers.length = 0;
   run(`
     currentSeatNo = 1;
@@ -100,14 +100,16 @@ test('rollDice then scoreCategory then nextTurn runs as one turn sequence', () =
     settledSum,
     'chance must record the settled dice, not the next turn\'s reset faces',
   );
-  // nextTurn auto-rolls for the next player; that roll is still in flight.
-  assert.equal(read('rollsRemaining'), 3, 'next player starts with 3 rolls, decrement pending');
-  assert.equal(read('hasRolled'), true, 'auto-roll has started');
+  // nextTurn does not roll for the next player: the turn waits for a press.
+  assert.equal(read('rollsRemaining'), 3, 'next player starts with 3 rolls');
+  assert.equal(read('hasRolled'), false, 'nothing rolled yet');
+  assert.equal(read('isRolling'), false);
 
+  sandbox.rollDice();
   flush();
-  assert.equal(read('rollsRemaining'), 2, 'next player auto-roll consumes one roll');
+  assert.equal(read('rollsRemaining'), 2, 'next player\'s first roll consumes one roll');
   assert.equal(read('currentSeatNo'), 2);
-  // finding #9577: the auto-roll is player 2's, not added to player 1's count.
+  // finding #9577: the roll is player 2's, not added to player 1's count.
   assert.equal(read('currentGameRolls[1]'), 1);
   assert.equal(read('currentGameRolls[2]'), 1);
 });
@@ -121,8 +123,10 @@ test('newGame during a pending roll cancels the in-flight settle', () => {
   flush();
 
   assert.equal(read('currentSeatNo'), 1);
-  assert.equal(read('rollsRemaining'), 2, 'only the new-game opening roll should settle');
-  assert.equal(read('currentGameRolls[1]'), 1, 'newGame resets the counter then auto-rolls once');
+  assert.equal(read('rollsRemaining'), 3, 'the cancelled roll must not settle, and newGame rolls nothing');
+  assert.equal(read('hasRolled'), false);
+  assert.equal(read('isRolling'), false);
+  assert.equal(read('currentGameRolls[1]'), 0, 'newGame resets the counter and does not roll');
 });
 
 test('sequential rolls after each settle still consume one roll each', () => {

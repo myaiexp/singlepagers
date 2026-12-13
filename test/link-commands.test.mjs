@@ -19,6 +19,8 @@ for (const [name, path, key] of [['chess', CHESS_PATH, 'chess_link'], ['yatzy', 
 
   t('command: runs once, posts { id, ok, room } with the post-command envelope; duplicate id ignored', async () => {
     const p = await bootPage(path);
+    // A yatzy turn starts unrolled, and keep needs dice: take the first roll.
+    if (name === 'yatzy') { p.run('rollDice()'); p.settle(); }
     await p.link('0');
     p.es.last().command({ id: 'c1', ...GOOD });
     await p.tick();
@@ -261,6 +263,9 @@ test('yatzy: the Roll button is disabled while the link blocks the agent turn', 
 
 test('yatzy: a status change after the roll settles keeps the human scoring rows live; the agent turn offers none', async () => {
   const p = await bootPage(YATZY_PATH);
+  assert.equal(/onclick="uiScore\(/.test(p.el('scorecardBody1').innerHTML), false, 'no rows before the first roll');
+  p.run('rollDice()');
+  p.settle();
   const live = () => /onclick="uiScore\(/.test(p.el('scorecardBody1').innerHTML);
   assert.equal(live(), true);
   await p.link('1');

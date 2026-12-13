@@ -31,12 +31,18 @@ function load({ dice = [3, 3, 3, 3, 3] } = {}) {
 const cmd = async (run, c) => JSON.parse(JSON.stringify(await run(`yatzyAgent.run(${JSON.stringify(c)})`)));
 const env = (run) => JSON.parse(run('JSON.stringify(yatzyAgent.envelope())'));
 const SEAT0 = { seat: 0 };
+// A turn no longer opens with an automatic roll: take the first roll and settle it.
+const openRoll = (run, flush) => { run('rollDice()'); flush(); };
 
-test('state(): dice, kept, rollsLeft after the opening roll settles, potentials for open categories', () => {
+test('state(): nothing rolled at load; dice, kept, rollsLeft after the first roll settles, potentials for open categories', () => {
   const { run, flush } = load();
   let st = env(run).state;
-  assert.equal(st.rolling, true);
+  assert.equal(st.rolling, false);
+  assert.equal(st.rolled, false);
+  assert.equal(st.rollsLeft, 3);
   assert.deepEqual(st.potentials, {});
+  run('rollDice()');
+  assert.equal(env(run).state.rolling, true);
   flush();
   st = env(run).state;
   assert.deepEqual(st.dice, [3, 3, 3, 3, 3]);
@@ -53,8 +59,7 @@ test('state(): dice, kept, rollsLeft after the opening roll settles, potentials 
 });
 
 test('envelope(): seats 0/1 map from player1/player2; turn null when over; ply counts filled categories', () => {
-  const { run, flush } = load();
-  flush();
+  const { run } = load();
   run(`players.player1.name = 'Ann'; players.player2.name = 'Bo'`);
   let e = env(run);
   assert.equal(e.game, 'yatzy');
@@ -77,7 +82,7 @@ test('envelope(): seats 0/1 map from player1/player2; turn null when over; ply c
 
 test('run roll resolves after the dice settle with the new dice in the envelope', async () => {
   const { run, flush } = load({ dice: [1, 1, 1, 1, 1, 6, 6, 6, 6, 6] });
-  flush();
+  openRoll(run, flush);
   const p = cmd(run, { ...SEAT0, action: 'roll' });
   let done = false;
   p.then(() => { done = true; });
@@ -91,9 +96,17 @@ test('run roll resolves after the dice settle with the new dice in the envelope'
   assert.equal(st.rollsLeft, 1);
 });
 
+test('run roll as the first roll of a turn is allowed, and newGame cancels a pending one', async () => {
+  const { run, flush } = load();
+  const first = cmd(run, { ...SEAT0, action: 'roll' });
+  flush();
+  assert.deepEqual(await first, { ok: true });
+  assert.equal(env(run).state.rollsLeft, 2);
+});
+
 test('run roll cancelled by newGame resolves roll cancelled', async () => {
   const { run, flush } = load();
-  flush();
+  openRoll(run, flush);
   const p = cmd(run, { ...SEAT0, action: 'roll' });
   run('newGame()');
   assert.deepEqual(await p, { ok: false, error: 'roll cancelled' });
@@ -103,6 +116,7 @@ test('run refuses: not your seat, not your turn, game over, stale game, rolling,
   const { run, flush } = load();
   const roll = { ...SEAT0, action: 'roll' };
   assert.deepEqual(await cmd(run, { ...roll, seat: 1 }), { ok: false, error: 'not your seat' });
+  run('rollDice()');
   assert.deepEqual(await cmd(run, roll), { ok: false, error: 'rolling' });
   flush();
   assert.deepEqual(await cmd(run, { ...roll, gameId: 'ffffffffffffffff' }), { ok: false, error: 'stale game' });
@@ -119,10 +133,8 @@ test('run refuses: not your seat, not your turn, game over, stale game, rolling,
 test('run keep sets the kept set exactly (not a toggle); bad args; nothing rolled', async () => {
   const { run, flush } = load();
   const keep = (dice) => cmd(run, { ...SEAT0, action: 'keep', args: { dice } });
-  flush();
-  run('rollsRemaining = 3');
   assert.deepEqual(await keep([0]), { ok: false, error: 'nothing rolled' });
-  run('rollsRemaining = 2');
+  openRoll(run, flush);
   assert.deepEqual(await keep([0, 2]), { ok: true });
   assert.deepEqual(env(run).state.kept, [true, false, true, false, false]);
   assert.deepEqual(await keep([0, 2]), { ok: true });
@@ -137,12 +149,13 @@ test('run keep sets the kept set exactly (not a toggle); bad args; nothing rolle
 
 test('run score fills the category and passes the turn; unknown category; category filled', async () => {
   const { run, flush } = load();
-  flush();
   const score = (category) => cmd(run, { ...SEAT0, action: 'score', args: { category } });
   assert.deepEqual(await score('nope'), { ok: false, error: 'unknown category' });
   assert.deepEqual(await cmd(run, { ...SEAT0, action: 'score' }), { ok: false, error: 'unknown category' });
   run(`player1Scores.upper[0].value = 3`);
   assert.deepEqual(await score('ones'), { ok: false, error: 'category filled' });
+  assert.deepEqual(await score('threes'), { ok: false, error: 'nothing rolled' });
+  openRoll(run, flush);
   assert.deepEqual(await score('threes'), { ok: true });
   const e = env(run);
   assert.equal(e.state.seats[0].scores.threes, 15);
@@ -154,21 +167,22 @@ test('run score fills the category and passes the turn; unknown category; catego
 
 test('run catches an exception as page error', async () => {
   const { run, flush } = load();
-  flush();
+  openRoll(run, flush);
   run(`console.error = () => {}; scoreCategory = () => { throw new Error('boom'); }`);
   const r = await cmd(run, { ...SEAT0, action: 'score', args: { category: 'ones' } });
   assert.deepEqual(r, { ok: false, error: 'page error' });
 });
 
-test('event log: roll 1 (automatic) with kept [], roll 2 with the held indices, score, for both seats', async () => {
+test('event log: roll 1 with kept [], roll 2 with the held indices, score, for both seats', async () => {
   const { run, flush } = load({ dice: [1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 2, 2, 2, 2, 2] });
-  flush();
+  openRoll(run, flush);
   await cmd(run, { ...SEAT0, action: 'keep', args: { dice: [0, 1] } });
   const p = cmd(run, { ...SEAT0, action: 'roll' });
   flush();
   await p;
   await cmd(run, { ...SEAT0, action: 'score', args: { category: 'sixes' } });
-  flush(); // seat 1's automatic roll
+  assert.equal(env(run).events.length, 3, 'seat 1 does not roll on its own');
+  openRoll(run, flush); // seat 1's first roll, taken explicitly
   const ev = env(run).events;
   assert.deepEqual(ev.map((e) => [e.n, e.seat, e.type]), [
     [1, 0, 'roll'], [2, 0, 'roll'], [3, 0, 'score'], [4, 1, 'roll'],
@@ -183,11 +197,10 @@ test('event log: roll 1 (automatic) with kept [], roll 2 with the held indices, 
 
 test('event log: over entry with totals and winner (and null on a tie)', () => {
   for (const [p1, p2, winner] of [[10, 5, 0], [5, 10, 1], [7, 7, null]]) {
-    const { run, flush } = load();
-    flush();
+    const { run } = load();
     run(`for (const s of [player1Scores, player2Scores]) for (const c of [...s.upper, ...s.lower]) c.value = 0;
          player1Scores.lower[7].value = ${p1}; player2Scores.lower[7].value = null;
-         currentSeatNo = 2; diceValues = [${p2}, 0, 0, 0, 0]; isRolling = false`);
+         currentSeatNo = 2; diceValues = [${p2}, 0, 0, 0, 0]; hasRolled = true; isRolling = false`);
     run(`scoreCategory('chance')`);
     const ev = env(run).events;
     const over = ev[ev.length - 1];
@@ -198,7 +211,6 @@ test('event log: over entry with totals and winner (and null on a tie)', () => {
 
 test('newGame: fresh gameId, rev 0, log reset; nextTurn bumps rev', () => {
   const { run, flush } = load();
-  flush();
   const id = env(run).gameId;
   assert.equal(env(run).rev, 0);
   run('nextTurn()');
@@ -211,13 +223,14 @@ test('newGame: fresh gameId, rev 0, log reset; nextTurn bumps rev', () => {
   assert.match(e.gameId, /^[0-9a-f]{16}$/);
   assert.equal(e.rev, 0);
   assert.deepEqual(e.events, []);
-  flush();
+  assert.equal(env(run).state.rolled, false, 'newGame does not roll');
+  openRoll(run, flush);
   assert.equal(env(run).events[0].n, 1);
 });
 
 test('UI guards: with linkBlocksInput() true, die click, uiRoll and uiScore do nothing', () => {
   const { run, flush, timers, sandbox } = load();
-  flush();
+  openRoll(run, flush);
   run('linkBlocksInput = () => true');
   const die = sandbox.document.querySelectorAll('.die')[0];
   dispatch(die, 'click');
@@ -238,7 +251,8 @@ test('UI guards: with linkBlocksInput() true, die click, uiRoll and uiScore do n
 
 test('rendered score rows call uiScore, the Roll button calls uiRoll', () => {
   const { run, flush, elements } = load();
-  flush();
+  assert.doesNotMatch(elements.get('scorecardBody1').innerHTML, /onclick="uiScore/, 'no rows are offered before the first roll');
+  openRoll(run, flush);
   assert.match(elements.get('scorecardBody1').innerHTML, /onclick="uiScore\('chance'\)"/);
   assert.doesNotMatch(elements.get('scorecardBody1').innerHTML, /onclick="scoreCategory/);
 });

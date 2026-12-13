@@ -21,7 +21,7 @@ function loadGame() {
       ({ timers } = queueTimers(sb));
     },
   });
-  // init() has an opening roll in flight. Drop it and pin a settled hand.
+  // Drop any queued timer and pin a settled hand.
   timers.length = 0;
   run(`
     currentSeatNo = 1;

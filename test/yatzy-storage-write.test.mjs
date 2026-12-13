@@ -41,8 +41,9 @@ for (const storage of ['refusing', 'null']) {
   test(`init finishes booting when storage is ${storage}`, () => {
     const { run, loadError, alerts } = loadWith(storage);
     assert.equal(loadError, undefined, 'the page script must not throw on load');
-    assert.equal(run('isRolling'), true, 'init reached its opening rollDice()');
-    assert.equal(run('currentGameRolls[1]'), 1);
+    assert.equal(run('isRolling'), false, 'init finished booting without rolling');
+    assert.equal(run('hasRolled'), false);
+    assert.equal(run('currentGameRolls[1]'), 0);
     assert.ok(run('players.player1.id'), 'seats exist in memory for the session');
     assert.equal(alerts.filter((a) => /refused to save/.test(a)).length, 1,
       'the player is told once, not once per write');

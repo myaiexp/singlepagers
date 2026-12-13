@@ -25,7 +25,7 @@ function load(seed = {}) {
     },
   });
   assert.equal(loadError, undefined, loadError && loadError.stack);
-  // Show known values; init's opening roll never settles under the stub timers.
+  // Show known values; init rolls nothing, so the dice still hold the placeholders.
   run('diceValues = [1, 2, 3, 4, 6]; updateDiceDisplay()');
   return { ls: sandbox.localStorage, run, faces: () => dice.map((d) => d.textContent), switchAttrs, alerts };
 }
