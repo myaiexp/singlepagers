@@ -670,6 +670,7 @@
                             Rolls remaining: <span id="rollsRemaining">3</span>
                         </div>
                         <button class="btn" id="rollBtn" onclick="uiRoll()">Roll Dice</button>
+                        <div id="agentLink"></div>
                         <div class="scoring-notice" id="scoringNotice">
                             ⚠️ Selecting a category will end your turn
                         </div>
@@ -834,20 +835,272 @@
         let rev = 0;
 
         // ===== AGENT LINK (shared: keep identical in chess.html and yatzy.html) =====
-        let linkEvents = [];
+        // Event log: both seats, append-only per game, never persisted.
+        let linkEvents = [];       // [{ n, seat, type, ... }]
+
         function linkLog(seat, type, fields = {}) {
             const n = linkEvents.length ? linkEvents[linkEvents.length - 1].n + 1 : 1;
             linkEvents.push({ n, seat, type, ...fields });
         }
+
         function linkResetLog() {
             linkEvents = [];
         }
-        // Placeholder until the link client lands in this block.
-        const link = { agentSeat: null };
+
+        // Link client. Off by default: while status is 'off' nothing here touches the
+        // network. Page specifics (storage, envelope, rendering) come from the adapter
+        // each page defines outside this block. Nothing here throws into game code.
+        const LINK_LOGIN_URL = 'https://db.mase.fi/login';
+        const link = {
+            agentSeat: null, roomId: null, status: 'off', es: null, inFlight: false, dirty: false,
+            backoffMs: 0, retryTimer: null, seen: [],   // seen: the last 50 command ids
+            epoch: 0, sending: null, lastSent: null, forced: false
+        };
+
         function linkAgentSeat() { return link.agentSeat; }
-        function linkBlocksInput() { return false; }
-        function linkNotify() {}
+
+        function linkUrl(tail = '') { return `/play/rooms/${link.roomId}${tail}`; }
+
+        function linkSetStatus(status) {
+            if (link.status === status) return;
+            link.status = status;
+            try { linkRefresh(); } catch (err) { console.error(err); }
+        }
+
+        function linkStopTimers() {
+            if (link.retryTimer !== null) clearTimeout(link.retryTimer);
+            link.retryTimer = null;
+        }
+
+        function linkCloseStream() {
+            if (link.es) link.es.close();
+            link.es = null;
+        }
+
+        function linkRetryLater() {
+            if (link.retryTimer !== null) return;
+            link.backoffMs = Math.min(link.backoffMs ? link.backoffMs * 2 : 1000, 30000);
+            link.retryTimer = setTimeout(() => {
+                link.retryTimer = null;
+                linkPublish(true);
+            }, link.backoffMs);
+        }
+
+        function linkOpenStream() {
+            linkCloseStream();
+            const es = new EventSource(linkUrl('/commands'));
+            link.es = es;
+            es.addEventListener('open', () => { if (link.es === es) linkPublish(true); });
+            es.addEventListener('error', () => {
+                if (link.es !== es) return;
+                if (es.readyState === 2) linkPublish(true);
+                else if (link.status === 'linked') linkSetStatus('connecting');
+            });
+            es.addEventListener('replaced', () => {
+                if (link.es !== es) return;
+                link.epoch += 1;
+                linkCloseStream();
+                linkStopTimers();
+                link.dirty = false;
+                linkSetStatus('open in another tab');
+            });
+            es.addEventListener('command', (ev) => { if (link.es === es) linkOnCommand(ev.data); });
+        }
+
+        // One PUT at a time. `force` sends even an unchanged envelope (stream open,
+        // retry, tab visible); otherwise an envelope equal to the last accepted one is
+        // skipped, which is what stops chess's render() -> linkNotify() from looping.
+        async function linkPublish(force) {
+            try {
+                if (link.status === 'off' || link.status === 'open in another tab' ||
+                    link.status === 'sign-in needed' || (!force && link.status === 'unreachable') || typeof fetch !== 'function' || !linkCanPublish()) return;
+                const body = JSON.stringify(linkEnvelope());
+                if (link.inFlight) {
+                    if (force || body !== link.sending) link.dirty = true;
+                    if (force) link.forced = true;
+                    return;
+                }
+                if (!force && body === link.lastSent) return;
+                const epoch = link.epoch;
+                link.inFlight = true;
+                link.sending = body;
+                link.dirty = false;
+                link.forced = false;
+                let res = null;
+                try {
+                    res = await fetch(linkUrl(), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+                } catch (err) {
+                    console.warn('agent link: publish failed', err);
+                }
+                if (epoch !== link.epoch) return;
+                link.inFlight = false;
+                await linkPublished(res, body);
+                if (link.dirty && link.epoch === epoch) linkPublish(link.forced);
+            } catch (err) {
+                link.inFlight = false;
+                console.error(err);
+            }
+        }
+
+        async function linkPublished(res, body) {
+            if (res && res.ok) {
+                link.lastSent = body;
+                link.backoffMs = 0;
+                linkStopTimers();
+                if (!link.es || link.es.readyState === 2) linkOpenStream();
+                linkSetStatus(link.es.readyState === 1 ? 'linked' : 'connecting');
+            } else if (res && res.status === 401) {
+                linkCloseStream();
+                linkStopTimers();
+                linkSetStatus('sign-in needed');
+            } else {
+                if (res) console.warn('agent link: relay answered', res.status, await res.text().catch(() => ''));
+                linkSetStatus('unreachable');
+                linkRetryLater();
+            }
+        }
+
+        function linkNotify() { linkPublish(false); }
+
+        function linkNudge() {
+            agentBumpRev();
+            linkNotify();
+        }
+
+        function linkOnVisible() {
+            if (!document.hidden) linkPublish(true);
+        }
+
+        async function linkOnCommand(data) {
+            try {
+                if (link.status === 'off' || link.status === 'open in another tab') return;
+                const cmd = JSON.parse(data);
+                if (link.seen.includes(cmd.id)) return;
+                link.seen.push(cmd.id);
+                if (link.seen.length > 50) link.seen.shift();
+                let out;
+                try { out = await linkRun(cmd); } catch (err) { console.error(err); out = { ok: false, error: 'page error' }; }
+                const body = { id: cmd.id, ok: !!(out && out.ok) };
+                if (!body.ok) body.error = (out && out.error) || 'page error';
+                body.room = linkEnvelope();
+                const res = await fetch(linkUrl('/results'), {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+                });
+                if (!res.ok) console.warn('agent link: results rejected', res.status);
+            } catch (err) {
+                console.warn('agent link: command failed', err);
+            }
+        }
+
+        function linkStart() {
+            link.backoffMs = 0;
+            link.lastSent = null;
+            if (typeof fetch !== 'function' || typeof EventSource !== 'function') {
+                link.status = 'unreachable';
+                return;
+            }
+            link.status = 'connecting';
+            linkPublish(true);
+        }
+
+        function linkInit() {
+            try {
+                const pref = linkPrefRead();
+                link.agentSeat = pref.agentSeat;
+                link.roomId = pref.roomId;
+                document.addEventListener('visibilitychange', linkOnVisible);
+                if (link.agentSeat !== null) linkStart();
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        // Control handler: 'off' | '0' | '1'.
+        function linkChoose(value) {
+            try {
+                const wasOn = link.status !== 'off';
+                link.epoch += 1;
+                link.inFlight = false;
+                link.dirty = false;
+                linkStopTimers();
+                linkCloseStream();
+                if (value === 'off') {
+                    if (wasOn && link.roomId && typeof fetch === 'function') {
+                        fetch(linkUrl(), { method: 'DELETE', keepalive: true }).catch((err) => console.warn('agent link: leave failed', err));
+                    }
+                    link.agentSeat = null;
+                    link.status = 'off';
+                    linkPrefWrite({ agentSeat: null, roomId: link.roomId });
+                } else {
+                    link.agentSeat = Number(value);
+                    if (!link.roomId) {
+                        link.roomId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+                    }
+                    linkPrefWrite({ agentSeat: link.agentSeat, roomId: link.roomId });
+                    linkStart();
+                }
+                linkRefresh();
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        // The agent's turn is blocked for the human only while the link is live.
+        function linkBlocksInput() {
+            return link.status === 'linked' && link.agentSeat !== null && linkEnvelope().turn === link.agentSeat;
+        }
+
+        function linkControlHtml() {
+            const names = linkSeatNames();
+            const current = link.agentSeat === null ? 'off' : String(link.agentSeat);
+            const opt = (value, label) => `<option value="${value}"${value === current ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+            let html = `<label class="opt">Agent plays <select aria-label="Agent plays" onchange="linkChoose(this.value)">` +
+                opt('off', 'Off') + opt('0', names[0]) + opt('1', names[1]) +
+                `</select></label> <span class="link-status">${escapeHtml(link.status)}</span>`;
+            if (linkBlocksInput()) html += ` <button class="${LINK_BTN_CLASS}" onclick="linkNudge()">Nudge</button>`;
+            if (link.status === 'sign-in needed') {
+                html += ` <a href="${LINK_LOGIN_URL}" target="_blank" rel="noopener">Sign in</a>`;
+            }
+            return html;
+        }
         // ===== END AGENT LINK =====
+
+        // Adapter: what the shared block needs from yatzy.
+        const LINK_PREF_KEY = 'yatzy_link';
+        const LINK_BTN_CLASS = 'btn';
+        let linkShownHtml = null;
+
+        function isLinkPref(p) {
+            return p !== null && typeof p === 'object' && !Array.isArray(p) &&
+                (p.agentSeat === null || p.agentSeat === 0 || p.agentSeat === 1) &&
+                (p.roomId === null || (typeof p.roomId === 'string' && /^[0-9a-f]{32}$/.test(p.roomId)));
+        }
+
+        function linkPrefRead() {
+            const stored = readStore(LINK_PREF_KEY, isLinkPref);
+            return stored ? { agentSeat: stored.agentSeat, roomId: stored.roomId } : { agentSeat: null, roomId: null };
+        }
+
+        function linkPrefWrite(pref) { writeStore(LINK_PREF_KEY, pref); }
+        function linkEnvelope() { return yatzyAgent.envelope(); }
+        function linkRun(cmd) { return yatzyAgent.run(cmd); }
+        function linkCanPublish() { return !isRolling; }
+        function linkSeatNames() { return [players.player1.name, players.player2.name]; }
+        function agentBumpRev() { rev += 1; }
+
+        // Called from updateUI(); the control's markup is only rewritten when it
+        // changes, so an open select survives the many updates a game makes.
+        function renderAgentLink() {
+            const html = linkControlHtml();
+            if (html === linkShownHtml) return;
+            linkShownHtml = html;
+            document.getElementById('agentLink').innerHTML = html;
+        }
+
+        function linkRefresh() {
+            renderScorecards();
+            updateUI();
+        }
 
         // Pending confetti timers (spawn + per-piece removal), cleared on newGame
         // so a quick "Play Again" can't leak divs from the previous game's burst.
@@ -928,6 +1181,7 @@
             renderScorecards();
             updateUI();
             rollDice();
+            linkInit();
         }
 
         // ===== PLAYER SEATS (stable id + display name) =====
@@ -1521,7 +1775,8 @@
             document.getElementById('rollsRemaining').textContent = rollsRemaining;
 
             const rollBtn = document.getElementById('rollBtn');
-            rollBtn.disabled = rollsRemaining === 0 || isRolling;
+            rollBtn.disabled = rollsRemaining === 0 || isRolling || linkBlocksInput();
+            renderAgentLink();
 
             document.getElementById('scorecard1').classList.toggle('active', currentSeatNo === 1);
             document.getElementById('scorecard2').classList.toggle('active', currentSeatNo === 2);

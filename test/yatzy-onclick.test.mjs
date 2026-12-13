@@ -27,6 +27,7 @@ test('every yatzy onclick handler is a function in the page realm', () => {
     'closeModal',
     'closeModal',
     'confirmResetStats',
+    'linkNudge',
     'uiScore',
   ]);
   const { run, loadError } = loadPage(YATZY_PATH);

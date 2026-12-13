@@ -148,6 +148,7 @@
             <button class="act primary" id="claimBtn" onclick="claimDraw()" hidden>Claim draw</button>
             <button class="act" id="newBtn" onclick="newGame()">New game</button>
         </div>
+        <div class="box" id="agentLink"></div>
         <label class="opt"><input type="checkbox" id="autoRotate" onchange="toggleAutoRotate(this.checked)"> Auto-rotate each turn</label>
         <div class="box">
             <div id="stats"></div>
@@ -665,6 +666,7 @@ function persist() {
 }
 
 // ===== AGENT LINK (shared: keep identical in chess.html and yatzy.html) =====
+// Event log: both seats, append-only per game, never persisted.
 let linkEvents = [];       // [{ n, seat, type, ... }]
 
 function linkLog(seat, type, fields = {}) {
@@ -676,11 +678,289 @@ function linkResetLog() {
     linkEvents = [];
 }
 
-// Placeholder until the link client lands.
-const link = { agentSeat: null };
+// Link client. Off by default: while status is 'off' nothing here touches the
+// network. Page specifics (storage, envelope, rendering) come from the adapter
+// each page defines outside this block. Nothing here throws into game code.
+const LINK_LOGIN_URL = 'https://db.mase.fi/login';
+const link = {
+    agentSeat: null, roomId: null, status: 'off', es: null, inFlight: false, dirty: false,
+    backoffMs: 0, retryTimer: null, seen: [],   // seen: the last 50 command ids
+    epoch: 0, sending: null, lastSent: null, forced: false
+};
+
 function linkAgentSeat() { return link.agentSeat; }
-function linkBlocksInput() { return false; }
+
+function linkUrl(tail = '') { return `/play/rooms/${link.roomId}${tail}`; }
+
+function linkSetStatus(status) {
+    if (link.status === status) return;
+    link.status = status;
+    try { linkRefresh(); } catch (err) { console.error(err); }
+}
+
+function linkStopTimers() {
+    if (link.retryTimer !== null) clearTimeout(link.retryTimer);
+    link.retryTimer = null;
+}
+
+function linkCloseStream() {
+    if (link.es) link.es.close();
+    link.es = null;
+}
+
+function linkRetryLater() {
+    if (link.retryTimer !== null) return;
+    link.backoffMs = Math.min(link.backoffMs ? link.backoffMs * 2 : 1000, 30000);
+    link.retryTimer = setTimeout(() => {
+        link.retryTimer = null;
+        linkPublish(true);
+    }, link.backoffMs);
+}
+
+function linkOpenStream() {
+    linkCloseStream();
+    const es = new EventSource(linkUrl('/commands'));
+    link.es = es;
+    es.addEventListener('open', () => { if (link.es === es) linkPublish(true); });
+    es.addEventListener('error', () => {
+        if (link.es !== es) return;
+        if (es.readyState === 2) linkPublish(true);
+        else if (link.status === 'linked') linkSetStatus('connecting');
+    });
+    es.addEventListener('replaced', () => {
+        if (link.es !== es) return;
+        link.epoch += 1;
+        linkCloseStream();
+        linkStopTimers();
+        link.dirty = false;
+        linkSetStatus('open in another tab');
+    });
+    es.addEventListener('command', (ev) => { if (link.es === es) linkOnCommand(ev.data); });
+}
+
+// One PUT at a time. `force` sends even an unchanged envelope (stream open,
+// retry, tab visible); otherwise an envelope equal to the last accepted one is
+// skipped, which is what stops chess's render() -> linkNotify() from looping.
+async function linkPublish(force) {
+    try {
+        if (link.status === 'off' || link.status === 'open in another tab' ||
+            link.status === 'sign-in needed' || (!force && link.status === 'unreachable') || typeof fetch !== 'function' || !linkCanPublish()) return;
+        const body = JSON.stringify(linkEnvelope());
+        if (link.inFlight) {
+            if (force || body !== link.sending) link.dirty = true;
+            if (force) link.forced = true;
+            return;
+        }
+        if (!force && body === link.lastSent) return;
+        const epoch = link.epoch;
+        link.inFlight = true;
+        link.sending = body;
+        link.dirty = false;
+        link.forced = false;
+        let res = null;
+        try {
+            res = await fetch(linkUrl(), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+        } catch (err) {
+            console.warn('agent link: publish failed', err);
+        }
+        if (epoch !== link.epoch) return;
+        link.inFlight = false;
+        await linkPublished(res, body);
+        if (link.dirty && link.epoch === epoch) linkPublish(link.forced);
+    } catch (err) {
+        link.inFlight = false;
+        console.error(err);
+    }
+}
+
+async function linkPublished(res, body) {
+    if (res && res.ok) {
+        link.lastSent = body;
+        link.backoffMs = 0;
+        linkStopTimers();
+        if (!link.es || link.es.readyState === 2) linkOpenStream();
+        linkSetStatus(link.es.readyState === 1 ? 'linked' : 'connecting');
+    } else if (res && res.status === 401) {
+        linkCloseStream();
+        linkStopTimers();
+        linkSetStatus('sign-in needed');
+    } else {
+        if (res) console.warn('agent link: relay answered', res.status, await res.text().catch(() => ''));
+        linkSetStatus('unreachable');
+        linkRetryLater();
+    }
+}
+
+function linkNotify() { linkPublish(false); }
+
+function linkNudge() {
+    agentBumpRev();
+    linkNotify();
+}
+
+function linkOnVisible() {
+    if (!document.hidden) linkPublish(true);
+}
+
+async function linkOnCommand(data) {
+    try {
+        if (link.status === 'off' || link.status === 'open in another tab') return;
+        const cmd = JSON.parse(data);
+        if (link.seen.includes(cmd.id)) return;
+        link.seen.push(cmd.id);
+        if (link.seen.length > 50) link.seen.shift();
+        let out;
+        try { out = await linkRun(cmd); } catch (err) { console.error(err); out = { ok: false, error: 'page error' }; }
+        const body = { id: cmd.id, ok: !!(out && out.ok) };
+        if (!body.ok) body.error = (out && out.error) || 'page error';
+        body.room = linkEnvelope();
+        const res = await fetch(linkUrl('/results'), {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        });
+        if (!res.ok) console.warn('agent link: results rejected', res.status);
+    } catch (err) {
+        console.warn('agent link: command failed', err);
+    }
+}
+
+function linkStart() {
+    link.backoffMs = 0;
+    link.lastSent = null;
+    if (typeof fetch !== 'function' || typeof EventSource !== 'function') {
+        link.status = 'unreachable';
+        return;
+    }
+    link.status = 'connecting';
+    linkPublish(true);
+}
+
+function linkInit() {
+    try {
+        const pref = linkPrefRead();
+        link.agentSeat = pref.agentSeat;
+        link.roomId = pref.roomId;
+        document.addEventListener('visibilitychange', linkOnVisible);
+        if (link.agentSeat !== null) linkStart();
+    } catch (err) {
+        console.error(err);
+    }
+}
+
+// Control handler: 'off' | '0' | '1'.
+function linkChoose(value) {
+    try {
+        const wasOn = link.status !== 'off';
+        link.epoch += 1;
+        link.inFlight = false;
+        link.dirty = false;
+        linkStopTimers();
+        linkCloseStream();
+        if (value === 'off') {
+            if (wasOn && link.roomId && typeof fetch === 'function') {
+                fetch(linkUrl(), { method: 'DELETE', keepalive: true }).catch((err) => console.warn('agent link: leave failed', err));
+            }
+            link.agentSeat = null;
+            link.status = 'off';
+            linkPrefWrite({ agentSeat: null, roomId: link.roomId });
+        } else {
+            link.agentSeat = Number(value);
+            if (!link.roomId) {
+                link.roomId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+            }
+            linkPrefWrite({ agentSeat: link.agentSeat, roomId: link.roomId });
+            linkStart();
+        }
+        linkRefresh();
+    } catch (err) {
+        console.error(err);
+    }
+}
+
+// The agent's turn is blocked for the human only while the link is live.
+function linkBlocksInput() {
+    return link.status === 'linked' && link.agentSeat !== null && linkEnvelope().turn === link.agentSeat;
+}
+
+function linkControlHtml() {
+    const names = linkSeatNames();
+    const current = link.agentSeat === null ? 'off' : String(link.agentSeat);
+    const opt = (value, label) => `<option value="${value}"${value === current ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+    let html = `<label class="opt">Agent plays <select aria-label="Agent plays" onchange="linkChoose(this.value)">` +
+        opt('off', 'Off') + opt('0', names[0]) + opt('1', names[1]) +
+        `</select></label> <span class="link-status">${escapeHtml(link.status)}</span>`;
+    if (linkBlocksInput()) html += ` <button class="${LINK_BTN_CLASS}" onclick="linkNudge()">Nudge</button>`;
+    if (link.status === 'sign-in needed') {
+        html += ` <a href="${LINK_LOGIN_URL}" target="_blank" rel="noopener">Sign in</a>`;
+    }
+    return html;
+}
 // ===== END AGENT LINK =====
+
+// Adapter: what the shared block needs from chess.
+const LINK_PREF_KEY = 'chess_link';
+const LINK_RECOVERY_KEY = LINK_PREF_KEY + '_recovery';
+const LINK_BTN_CLASS = 'act';
+let linkCanonicalBad = false;   // chess_link unreadable: writes divert to the recovery key
+let linkRecoveryBad = false;    // ...and that copy is unreadable too: memory only
+let linkShownHtml = null;
+
+function parseLinkPref(p) {
+    const plain = p !== null && typeof p === 'object' && !Array.isArray(p);
+    const ok = plain && (p.agentSeat === null || p.agentSeat === 0 || p.agentSeat === 1) &&
+        (p.roomId === null || (typeof p.roomId === 'string' && /^[0-9a-f]{32}$/.test(p.roomId)));
+    return ok ? { agentSeat: p.agentSeat, roomId: p.roomId } : null;
+}
+
+function linkPrefRead() {
+    const off = { agentSeat: null, roomId: null };
+    const stored = readKey(LINK_PREF_KEY, parseLinkPref);
+    if (stored.status !== 'corrupt') return stored.value || off;
+    const recovered = readKey(LINK_RECOVERY_KEY, parseLinkPref);
+    linkCanonicalBad = true;
+    if (recovered.status === 'corrupt') {
+        linkRecoveryBad = true;
+        alert(`⚠ Saved agent link setting "${LINK_PREF_KEY}" and "${LINK_RECOVERY_KEY}" could not be read - both look corrupted.\n\n` +
+              'Both copies are left untouched. This session keeps the setting in memory only.');
+        return off;
+    }
+    alert(`⚠ Saved agent link setting "${LINK_PREF_KEY}" could not be read - it looks corrupted.\n\n` +
+          `The original is left untouched so it can be recovered. The setting is saved separately under "${LINK_RECOVERY_KEY}".`);
+    return recovered.value || off;
+}
+
+function linkPrefWrite(pref) {
+    if (linkRecoveryBad) return;
+    let target = LINK_PREF_KEY;
+    if (linkCanonicalBad) {
+        target = LINK_RECOVERY_KEY;
+        if (readKey(target, () => true).status === 'corrupt') {
+            linkRecoveryBad = true;
+            return;
+        }
+    }
+    try {
+        localStorage.setItem(target, JSON.stringify(pref));
+    } catch (err) {
+        reportWriteFailure(err);
+    }
+}
+
+function linkEnvelope() { return chessAgent.envelope(); }
+function linkRun(cmd) { return chessAgent.run(cmd); }
+function linkCanPublish() { return true; }
+function linkSeatNames() { return app.seats.map((x) => x.name); }
+function agentBumpRev() { app.rev += 1; persist(); }
+
+// Called from render(); the control's markup is only rewritten when it changes,
+// so an open select survives the many renders a game makes.
+function renderAgentLink() {
+    const html = linkControlHtml();
+    if (html === linkShownHtml) return;
+    linkShownHtml = html;
+    $('agentLink').innerHTML = html;
+}
+
+function linkRefresh() { render(); }
 
 // ===== APP STATE =====
 
@@ -806,6 +1086,7 @@ function init() {
     }
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
+    linkInit();
     render();
 }
 
@@ -1182,7 +1463,9 @@ function render() {
     renderStrips();
     renderPanel();
     renderOverlays();
+    renderAgentLink();
     syncClock();
+    linkNotify();
 }
 
 init();
