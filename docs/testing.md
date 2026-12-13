@@ -75,7 +75,7 @@ drop.
 
     NODE_V8_COVERAGE=.coverage node --test test/*.test.mjs && node test/coverage.mjs
 
-`test/coverage.mjs` fails below two per-page floors. `FLOORS` is the
+`test/coverage.mjs` fails below two per-file floors. `FLOORS` is the
 function-entry rate (`ranges[0].count > 0`). `BLOCK_FLOORS` is the V8 block
 rate: every range is a block, and a range a file omits inherits the count of
 the tightest range in that same function which contains it. A block is
@@ -85,6 +85,16 @@ rate rounded down: a ratchet, not a target. Raise them when coverage rises,
 and update the pinned values in `test/coverage.test.mjs` and
 `test/coverage-blocks.test.mjs` with them. The `FLOORS` / `BLOCK_FLOORS`
 tests pin those constants; they do not remeasure the suite.
+
+The same gate measures each `relay/*.mjs` module (matched by its file URL
+under this repo's `relay/`; `relay/dev-serve.mjs` is a manual tool and is
+excluded). Every relay module sits at 100% functions and at least 90% blocks:
+add tests rather than lower a floor. `relay/server.mjs` is measured through
+the children `test/relay-server.test.mjs` spawns, which inherit
+`NODE_V8_COVERAGE`. A relay module on disk without both floors fails
+`test/coverage.test.mjs`, and one seen in coverage without a floor shows
+`FAIL no floor`. Page-focused gate fixtures add `relayScripts()` from
+`test/coverage-fixture.mjs` so missing relay rows don't fail them.
 
 Do not add a GitHub Actions workflow. This repo has no GH runner, so the
 session that pushes runs the gate.
