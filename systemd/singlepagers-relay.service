@@ -1,0 +1,52 @@
+# Tracked copy of /etc/systemd/system/singlepagers-relay.service — edit here, then
+# install: sudo cp systemd/singlepagers-relay.service /etc/systemd/system/ &&
+# sudo systemctl daemon-reload && sudo systemctl restart singlepagers-relay
+# The agent-link relay for chess.html and yatzy.html (docs/agent-link.md).
+[Unit]
+Description=Singlepagers agent link relay
+After=network.target
+
+[Service]
+Type=simple
+User=mase
+WorkingDirectory=/home/mase/Projects/singlepagers
+# Loopback only: nginx proxies /play/ to /page/ here; /agent/ is reached from the VPS.
+Environment=NODE_ENV=production RELAY_PORT=3560 RELAY_ORIGIN=https://mase.fi
+ExecStart=/usr/bin/node relay/server.mjs
+Restart=always
+RestartSec=2
+
+# refuse-dirty-tree gates startup on a dirty MAIN checkout (the tree ExecStart runs
+# relay/ out of), so a crash restart or a reboot never serves uncommitted code. It
+# resolves through ~/.local/bin, which ProtectHome=tmpfs hides, so `+` runs it outside
+# the sandbox and runuser keeps it running as mase. docs and *.md are excluded: the
+# relay reads neither, and a concurrent session's untracked doc must not stop it.
+# git status refreshes .git/index, hence the read-write .git bind.
+ExecStartPre=+/usr/sbin/runuser -u mase -- /home/mase/.local/bin/refuse-dirty-tree /home/mase/Projects/singlepagers docs '*.md'
+
+# Holds rooms in memory only and writes nothing to disk. No MemoryDenyWriteExecute:
+# Node's JIT needs W^X.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/mase/Projects/singlepagers
+BindPaths=/home/mase/Projects/singlepagers/.git
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+IPAddressAllow=localhost
+IPAddressDeny=any
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
