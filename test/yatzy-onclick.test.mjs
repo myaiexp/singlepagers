@@ -21,9 +21,12 @@ test('every yatzy onclick handler is a function in the page realm', () => {
   assert.deepEqual(names, [
     'showStatsModal',
     'showPlayerNamesModal',
+    'showSettingsModal',
     'uiRoll',
     'newGame',
     'applyPlayerNameEdit',
+    'closeModal',
+    'toggleDiceNumbers',
     'closeModal',
     'closeModal',
     'confirmResetStats',

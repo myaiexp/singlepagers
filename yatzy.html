@@ -575,7 +575,67 @@
             display: flex;
             gap: 10px;
             justify-content: center;
+            flex-wrap: wrap;
             margin-bottom: 20px;
+        }
+
+        .setting-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 20px;
+            padding: 15px 0;
+            border-bottom: 1px solid #eee;
+        }
+
+        .setting-label {
+            font-weight: bold;
+            color: #333;
+        }
+
+        .setting-desc {
+            margin-top: 4px;
+            font-size: 0.9em;
+            color: #666;
+        }
+
+        /* A role="switch" button: the knob is ::after, aria-checked carries the state. */
+        .switch {
+            position: relative;
+            flex-shrink: 0;
+            width: 56px;
+            height: 30px;
+            border: none;
+            border-radius: 15px;
+            background: #ccc;
+            cursor: pointer;
+            transition: background 0.2s ease;
+        }
+
+        .switch::after {
+            content: '';
+            position: absolute;
+            top: 3px;
+            left: 3px;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: white;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+            transition: transform 0.2s ease;
+        }
+
+        .switch[aria-checked="true"] {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+
+        .switch[aria-checked="true"]::after {
+            transform: translateX(26px);
+        }
+
+        .switch:focus-visible {
+            outline: 3px solid #764ba2;
+            outline-offset: 2px;
         }
 
         .no-stats {
@@ -610,6 +670,7 @@
             <div class="top-stats-buttons">
                 <button class="btn" onclick="showStatsModal()">📊 View Stats</button>
                 <button class="btn btn-secondary" onclick="showPlayerNamesModal()">✏️ Edit Names</button>
+                <button class="btn btn-secondary" onclick="showSettingsModal()">⚙️ Settings</button>
             </div>
         </div>
 
@@ -765,6 +826,23 @@
             <div class="btn-group">
                 <button class="btn" onclick="applyPlayerNameEdit()">Save Names</button>
                 <button class="btn btn-secondary" onclick="closeModal('playerNamesModal')">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div class="modal" id="settingsModal">
+        <div class="modal-content">
+            <h2>⚙️ Settings</h2>
+            <div class="setting-row">
+                <div>
+                    <div class="setting-label" id="diceNumbersLabel">Show dice as numbers</div>
+                    <div class="setting-desc">1 to 6 instead of dice faces</div>
+                </div>
+                <button class="switch" id="diceNumbersSwitch" role="switch" aria-checked="false" aria-labelledby="diceNumbersLabel" onclick="toggleDiceNumbers()"></button>
+            </div>
+            <div class="btn-group">
+                <button class="btn btn-secondary" onclick="closeModal('settingsModal')">Close</button>
             </div>
         </div>
     </div>
@@ -1192,6 +1270,7 @@
         }
 
         function init() {
+            loadSettings();
             initSeats();
             setupDiceListeners();
             renderScorecards();
@@ -1782,8 +1861,44 @@
         }
 
         function getDieFace(value) {
+            if (settings.diceNumbers) return String(value);
             const faces = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
             return faces[value - 1];
+        }
+
+        // ===== SETTINGS (key yatzy_settings) =====
+
+        // How the page shows things, nothing more: no setting reaches the game
+        // state, the statistics or the agent link. Read through readStore, so a
+        // blob that fails to parse reads as the defaults and is never overwritten.
+        const SETTINGS_KEY = 'yatzy_settings';
+        const DEFAULT_SETTINGS = { diceNumbers: false };
+        let settings = { ...DEFAULT_SETTINGS };
+
+        function isSettings(s) {
+            return s !== null && typeof s === 'object' && !Array.isArray(s) &&
+                (s.diceNumbers === undefined || typeof s.diceNumbers === 'boolean');
+        }
+
+        // Unknown keys are kept, so a setting added later survives an older tab's write.
+        function loadSettings() {
+            settings = { ...DEFAULT_SETTINGS, ...readStore(SETTINGS_KEY, isSettings) };
+        }
+
+        function renderSettings() {
+            document.getElementById('diceNumbersSwitch').setAttribute('aria-checked', String(settings.diceNumbers));
+        }
+
+        function showSettingsModal() {
+            renderSettings();
+            showModal('settingsModal');
+        }
+
+        function toggleDiceNumbers() {
+            settings = { ...settings, diceNumbers: !settings.diceNumbers };
+            writeStore(SETTINGS_KEY, settings);
+            renderSettings();
+            updateDiceDisplay();
         }
 
         function updateUI() {
