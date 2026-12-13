@@ -64,7 +64,8 @@ The relay has two path prefixes on one port:
 A room is one browser's copy of one game page. The page creates the room id
 (128 random bits from `crypto.getRandomValues`, hex) the first time the link is
 switched on and keeps it with the link preference, so a reload returns to the
-same room.
+same room. Tabs of one browser share localStorage and therefore one room id;
+the stream replacement rule below keeps only one of them active.
 
 Each publish replaces the room's content with this envelope:
 
@@ -77,7 +78,7 @@ Each publish replaces the room's content with this envelope:
   "turn": 0,
   "ply": 7,
   "over": false,
-  "nudge": 0,
+  "rev": 12,
   "state": { },
   "events": [ ]
 }
@@ -85,21 +86,35 @@ Each publish replaces the room's content with this envelope:
 
 The relay reads only the envelope fields. `state` and `events` are opaque to it.
 
-- `gameId` changes when a new game starts; `events` restarts with it.
+- `gameId` is 64 random bits, hex. `events` restarts at `n` 1 with every new
+  `gameId`, so a consumer keys its event cursor by `gameId`, not by room.
+  - Chess: created in `newGameStart` and persisted in the `chess_v1` blob, so a
+    reload continues the same game. A stored blob without one (written before
+    this change) gets a fresh id; that is not a corrupt blob.
+  - Yatzy: the page does not persist an in-progress game, so a reload is a new
+    game. A `gameId` is created at page load and in `newGame`.
 - `seats` are indexed 0 and 1 in both games. Yatzy's internal seat numbers
-  (1 | 2) are mapped at the envelope boundary.
-- `ply` counts completed turns. In chess it is the half-move count; in yatzy it
-  is the number of categories scored so far by both seats.
-- `nudge` is a counter the human can bump (see UI) to ask for the agent again.
+  (1 | 2) are mapped at the envelope boundary. In chess the index is
+  `app.seats`' index; which colour each seat plays is in `state`.
+- `agentSeat` is 0, 1 or `null` (link on with nobody chosen is not a state:
+  Off sends nothing).
+- `turn` is the seat index to move, `null` once `over` is true.
+- `ply` counts completed turns, for display. In chess it is the half-move
+  count; in yatzy it is the number of categories scored so far by both seats.
+- `rev` is a counter the page bumps on every turn change, undo, new game and
+  Nudge (see UI), and never on the agent's own commands inside its turn (a
+  yatzy roll or keep). It never decreases within a `gameId`: chess persists it
+  with the game, yatzy starts it at 0 with each `gameId`.
 
 ### When a room is due
 
 A room is **due** when `agentSeat` is 0 or 1 and either `turn === agentSeat` or
-`over` is true. Its **due key** is `gameId:ply:nudge`, or `gameId:over` once the
-game has ended. Each time a room becomes due with a due key it has not had
-before, the relay stamps it with the next value of a process-wide counter,
-`dueSeq`. The agent's own commands inside its turn do not change `ply`, so they
-never re-stamp the room.
+`over` is true. Its **due key** is `gameId:rev`, or `gameId:over` once the game
+has ended. Each time a room becomes due with a due key it has not had before,
+the relay stamps it with the next value of a process-wide counter, `dueSeq`.
+Because `rev` only grows, an undo followed by a replay, or a Nudge after a
+reload, always produces a new key. The agent's own commands inside its turn
+leave `rev` alone, so they never re-stamp the room.
 
 ## Page surface (`/play/…` in the browser, `/page/…` at the relay)
 
@@ -112,12 +127,20 @@ from sibling subdomains.
 | --- | --- |
 | `PUT /play/rooms/:id` | Publish the envelope. Response: `{ ok, version }`. |
 | `GET /play/rooms/:id/commands` | Server-sent events. Each event is one command: `{ id, seat, action, args }`. A comment line every 20 s keeps intermediaries from closing the stream. |
-| `POST /play/rooms/:id/results` | The page's answer to one command: `{ id, ok, error? }`. |
+| `POST /play/rooms/:id/results` | The page's answer to one command: `{ id, ok, error?, room }`, where `room` is the envelope after the command. The relay stores `room` exactly as a publish, then answers the agent, so the agent's response can never carry a stale room. A result for an id that is not pending (unknown, or already timed out) is answered 404 and ignored. |
 | `DELETE /play/rooms/:id` | Sent when the link is switched off. |
 
 One command stream per room. A newer connection replaces the older one; the
-relay sends the older one a `replaced` event and closes it, and that tab shows
-"open in another tab" and stops executing commands.
+relay sends the older one a `replaced` event and closes it. On `replaced` the
+tab calls `close()` on its `EventSource` (otherwise it would reconnect and
+take the stream back), stops publishing and executing commands, and shows
+"open in another tab". It resumes only when the control is changed or the page
+is reloaded.
+
+Delivery is at most once. The relay sends each command once, to the stream
+open when it arrives, and never resends it on a reconnect. The page executes
+each command `id` at most once (it remembers the recent ids), so a duplicate
+delivery cannot play twice.
 
 The page publishes after every state change, on stream open and on
 `visibilitychange` to visible. Mobile browsers drop the stream when the tab is
@@ -132,7 +155,7 @@ publish on open brings the relay up to date.
 | `GET /agent/rooms` | Every room: id, envelope fields without `state`/`events`, `pageOnline`, `due`, `dueSeq`, `updatedAt`. |
 | `GET /agent/rooms/:id?after=<n>` | Full envelope; `events` limited to those with `n` above `after`. |
 | `GET /agent/wait?after=<dueSeq>&boot=<id>&timeout=<s>` | Long-poll. Answers at once when any room is due with `dueSeq` above `after`, otherwise when one becomes so, otherwise empty at the timeout (max 50 s). Response: `{ boot, cursor, due: [room…] }`, each room with its full envelope. |
-| `POST /agent/rooms/:id/commands` | `{ seat, action, args }`. Held until the page answers. Response: `{ ok, error?, room }` with the envelope after the command. |
+| `POST /agent/rooms/:id/commands` | `{ seat, action, args, gameId? }`. Held until the page answers. Response: `{ ok, error?, room }` with the envelope after the command. |
 
 `boot` is a random id the relay picks at start. A `wait` whose `boot` differs
 from the relay's is treated as `after=0`, so after a relay restart every room
@@ -140,12 +163,28 @@ that is still due is reported once more. `wait` is level-triggered: a room is
 reported only while it is still due, so a repeat can only announce a turn that
 is still waiting.
 
+`cursor` is the highest `dueSeq` the relay has issued when it answers. Every
+room that is due with a `dueSeq` above `after` and at most `cursor` is in that
+answer, so passing `cursor` as the next `after` skips nothing. A room the agent
+was told about and did not act on keeps its `dueSeq`, which is now at or below
+the agent's `after`: it is announced again only after a Nudge or a new turn
+gives it a new due key. `timeout` is 0 to 50 seconds (0 answers at once);
+anything else is HTTP 400. `after` must be a non-negative integer.
+
 Command outcomes:
 
 - Page stream not connected: answered at once, HTTP 409, `error: "page offline"`.
-- Page does not answer within 15 s: HTTP 504, `error: "page timeout"`.
+- Page does not answer within 15 s: HTTP 504, `error: "page timeout"`. The
+  page may still have played the command; the agent re-reads the room before
+  trying again.
 - A command is already pending for the room: HTTP 409, `error: "busy"`.
 - The page refused it: HTTP 200 with `ok: false` and the page's reason.
+
+A stream that drops while a command is pending does not fail the command: the
+page answers over `POST /results`, not the stream, so the command waits for
+the answer or the 15 s timeout. The relay remembers no outcome after it
+answers the agent; a restart drops pending commands, and their agents get a
+closed connection.
 
 ## In the pages
 
@@ -154,34 +193,64 @@ Each page gains three pieces. They are the same shape in both files.
 ### 1. Agent API
 
 One object per page (`chessAgent`, `yatzyAgent`) with `state()`, `envelope()`
-and `run(command)`. `run` calls the same functions the buttons call
-(`playMove`, `rollDice`, `scoreCategory`, …), so rules, clocks, statistics and
-animations behave exactly as for a tap. It never opens `confirm()` or
-`prompt()`. Every refusal returns `{ ok: false, error: "<reason>" }`; today
-`tapSquare` and `rollDice` return silently on an illegal or mistimed action.
+and `run(command)`. `run` calls the same game functions the buttons reach
+(`playMove`, `endGame`, `rollDice`, `scoreCategory`, …), so rules, clocks,
+statistics and animations behave exactly as for a tap. It never opens
+`confirm()` or `prompt()`. Every refusal returns `{ ok: false, error:
+"<reason>" }`; today `tapSquare` and `rollDice` return silently on an illegal
+or mistimed action, so `run` checks first and calls only when the action will
+take effect.
+
+Two refactors this needs:
+
+- Chess `resign()` opens `confirm()` itself. It splits into the button's
+  confirm wrapper and a core that ends the game for the side to move; `run`
+  calls the core.
+- The input block (see UI) sits in the UI entry points only: chess
+  `tapSquare` and `choosePromo` plus the resign, offer-draw and claim-draw
+  buttons; yatzy's die click listener, the Roll button and the scorecard row
+  `onclick` (which today calls `scoreCategory` directly, so it gains a UI
+  wrapper). `run` calls the cores below those entry points and is never
+  blocked by it.
 
 `run` refuses a command when `seat` is not `agentSeat`, when it is not that
-seat's turn, when the game is over, and (chess) when the game is paused.
+seat's turn, when the game is over, when a `gameId` is given and differs from
+the current one, (chess) when the game is paused, and (yatzy) while a roll is
+in flight. An unknown `action` or malformed `args` is refused too.
 
 Chess actions:
 
-- `move { move }` accepts UCI (`e2e4`, `e7e8q`) or SAN (`Nf3`).
+- `move { move }` accepts UCI (`e2e4`, `e7e8q`) or SAN (`Nf3`). SAN matches a
+  legal move's SAN with any trailing `+`, `#`, `!` or `?` ignored on both
+  sides. An illegal or unparseable move is refused, never guessed.
 - `resign {}`.
 - `claimDraw {}`, valid only when the page would show the claim button.
 
 Chess `state`: FEN, colour to move, which seat plays which colour, legal moves
 as `{ uci, san }`, the SAN move list, last move, check flag, result, both clocks
-in ms, whether a draw can be claimed.
+in ms, whether a draw can be claimed, whether the game is paused.
 
 Yatzy actions:
 
-- `roll {}`. The roll finishes on a timer, so the page answers the command when
-  the dice have settled, with the final dice in the envelope.
+- `roll {}`. The roll finishes on a 500 ms timer, so the page answers the
+  command when the dice have settled, with the final dice in the envelope. A
+  roll cancelled before it settles (a human starts a new game) is answered
+  `ok: false, error: "roll cancelled"`. Refused with no rolls left.
 - `keep { dice: [indices] }` sets the kept set exactly; it is not a toggle.
-- `score { category }` with the page's own category id.
+  Indices are distinct integers 0-4. Refused under the same conditions that
+  make `toggleKeepDie` a no-op (nothing rolled yet this turn).
+- `score { category }` with the page's own category id. Refused for an
+  unknown id or a category that seat has already filled.
 
-Yatzy `state`: dice, kept flags, rolls left, whether the seat has rolled this
-turn, both scorecards (per category score or null, upper total, bonus, grand
+The page rolls the first roll of every turn by itself (`nextTurn`, `newGame`
+and `init` call `rollDice`). The agent's turn therefore starts with roll 1
+already taken; its `roll` commands are rolls 2 and 3. That first roll is
+logged like any other. While a roll is in flight the yatzy page does not
+publish; it publishes when the dice settle, so a room never becomes due
+showing dice that are still rolling.
+
+Yatzy `state`: dice, kept flags, rolls left, whether a roll is in flight,
+whether the seat has rolled this turn, both scorecards (per category score or null, upper total, bonus, grand
 total), the category list with ids and labels, and for the seat to move the
 score each open category would give with the current dice.
 
@@ -218,15 +287,21 @@ user-controlled value.
 
 While the status is `linked` and it is the agent seat's turn, board and dice
 input for that turn is blocked, so a stray tap cannot play the agent's move. A
-**Nudge** button appears in that state; it bumps `nudge` and republishes, which
-makes the room due again. In every other status input is never blocked, and
-choosing **Off** hands the seat back to the human at once, so a missing agent
-cannot strand a game.
+**Nudge** button appears in that state; it bumps `rev` and republishes, which
+makes the room due again under a new key. In every other status input is never
+blocked, and choosing **Off** hands the seat back to the human at once, so a
+missing agent cannot strand a game.
 
-The preference (`agentSeat`, room id) is stored through each page's existing
-store functions so the Storage rules in `CLAUDE.md` apply unchanged: an
-unreadable blob is never overwritten, and an unreadable preference reads as
-Off.
+The preference `{ agentSeat, roomId }` lives in its own key per page,
+`chess_link` and `yatzy_link`, and follows the Storage rules in `CLAUDE.md`
+like the other keys: an unreadable value reads as Off and is never
+overwritten, so writes divert to `<key>_recovery` (read back in its place); if
+that copy is unreadable too, the preference is kept in memory only. Yatzy
+reads and writes it through its existing `readStore` / `writeStore`. Chess's
+store is built around the one `chess_v1` blob, so it gains the same
+read/divert logic for `chess_link`. Stats resets do not touch the preference.
+Switching to Off writes `agentSeat: null` and keeps the room id, so turning
+the link back on returns to the same room.
 
 Existing two-human behaviour is unchanged when the link is off. Undo, new game,
 rename, draw offers and stats reset stay human-only controls.
@@ -247,7 +322,10 @@ rename, draw offers and stats reset stay human-only controls.
 
 ## Limits and security
 
-- Body cap 256 KB. At most 50 rooms; a room idle for 12 hours is dropped.
+- Body cap 256 KB. At most 50 rooms; a publish that would create a 51st is
+  refused with HTTP 429 (the page shows `unreachable`), never by evicting a
+  live room. A room with no publish and no open stream for 12 hours is
+  dropped.
 - One pending command per room.
 - The relay never interprets `state`, `events` or seat names. Agents must treat
   seat names as data. The hub login gate is what keeps a stranger from putting
@@ -276,8 +354,11 @@ rename, draw offers and stats reset stay human-only controls.
 - End to end: one suite per page that loads the page under `node:vm` with
   `fetch` and `EventSource` bridged to a real relay instance, and plays a short
   game through the agent surface.
-- Coverage floors in `test/coverage.mjs` stay where they are for the pages. The
-  relay files get their own floor.
+- Coverage floors in `test/coverage.mjs` stay where they are for the pages, so
+  the new page code is covered like the rest (yatzy's floors leave little
+  slack). The relay files get their own floor. `coverage.mjs` today measures
+  only the vm-loaded page scripts (`pageFromUrl`), so it gains a second match
+  for the relay's `file://` modules.
 
 ## Service and deploy
 
@@ -312,6 +393,17 @@ The consumer that wakes Juno is designed in the `pulse` repo
 surface above, so `GET /agent/wait` and `POST /agent/rooms/:id/commands` are a
 contract: a change to either after this point needs that design updated too.
 
+The spec review at pickup kept both call shapes and pinned down three points
+the pulse design must match:
+
+- `cursor` is the highest `dueSeq` issued at answer time; a room the agent did
+  not act on is announced again only under a new due key (Nudge or new turn),
+  as the pulse doc already assumes.
+- `events` restarts at `n` 1 with each new `gameId`, so pulse's per-room "highest
+  event `n` delivered" must be kept per `gameId`, or reset when it changes.
+- The envelope carries `rev` (bumped on turn change, undo, new game and Nudge)
+  in place of a `nudge` counter; the due key is `gameId:rev`.
+
 Last step of the implementation here, once the relay is verified live: launch
 the pulse pickup.
 
@@ -320,6 +412,7 @@ helm session create pulse - --model opus --design docs/plans/2026-12-13-game-wak
 Design pickup: docs/plans/2026-12-13-game-wake-design.md
 Decided: the wake is a pulse monitor source fed by the relay's /agent/wait long-poll; a new `game` turn type, declinable, no quiet-hours gate; commands are given in the [game] prompt, with a short Games section in the system prompt
 Out of scope: Juno starting games, draw offers with the agent, changes to the relay contract
+Relay contract as built: singlepagers docs/agent-link.md; note events restart at n=1 per gameId, so the delivered-event cursor is per gameId
 PROMPT
 ```
 
