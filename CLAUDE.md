@@ -4,17 +4,27 @@
 
 ## Apps
 
-- `yatzy.html` — 2-player Finnish Yatzy scorecard with persistent per-seat statistics. Live at https://mase.fi/yatzy.html
-- `chess.html` — 2-player same-screen (hot-seat) chess with full rules, SAN move list, undo, and a persistent per-seat win/draw/loss tally. Live at https://mase.fi/chess.html
+- `yatzy.html` — 2-player Finnish Yatzy scorecard with persistent per-seat statistics and an optional agent link. Live at https://mase.fi/yatzy.html
+- `chess.html` — 2-player same-screen (hot-seat) chess with full rules, SAN move list, undo, a persistent per-seat win/draw/loss tally and an optional agent link. Live at https://mase.fi/chess.html
 - `palaute.html` — operator-driven Finnish event-feedback entry for *Työhyvinvoinnin huipulla 2026* (attendance, ratings, recommend, four free-text fields with a fuzzy-bigram suggestion engine, review/edit, Excel/JSON export). Live at https://mase.fi/palaute.html
 
 ## Key Patterns
 
 - Each app is a single self-contained HTML file
-- No build process or external dependencies (ExcelJS in palaute.html is the one optional exception)
+- No build process or external dependencies (ExcelJS in palaute.html is the one optional exception; chess and yatzy optionally talk to the `relay/` service, off by default)
 - All logic, styles, and markup in one file per app
 - UI is rendered via `innerHTML` template literals — every user-controlled value must go through that file's `escapeHtml()` helper
 - palaute.html's CSP allows `script-src 'self' 'unsafe-inline'` plus cdnjs (it needs ExcelJS); yatzy.html's and chess.html's allow `'self' 'unsafe-inline'` only. Each is a `<meta http-equiv="Content-Security-Policy">` tag near the top of each file. The mase.fi nginx `sub_filter` injects the Cloudflare Insights beacon (`static.cloudflareinsights.com`) into every HTML response; these meta policies must keep blocking it, and the console violation is expected.
+
+## Agent link (`chess.html`, `yatzy.html`)
+
+An agent on the VPS plays a seat through a loopback relay (`relay/`, unit
+`singlepagers-relay`, port 3560): pages reach it as `/play/…` behind the hub
+login, agents as `/agent/…` on loopback only. Off until a seat is picked;
+with it off a page makes no network request. The link client is one block
+kept identical in both pages (`test/link-drift.test.mjs`). `/agent/wait` and
+`/agent/rooms/:id/commands` are a contract with pulse. Details:
+[`docs/agent-link.md`](docs/agent-link.md).
 
 ## Deploy
 
@@ -26,7 +36,9 @@ only origin's hook publishes pages. The hook checks the pushed ref out to a
 temp dir and copies each top-level `*.html` into `/var/www/html/`
 (chowned to `www-data`, mode 644). `test/` is not copied, so
 `test/smoke.html` is not published. Confirm a deploy by fetching the two live URLs above;
-`https://mase.fi/test/smoke.html` must 404.
+`https://mase.fi/test/smoke.html` must 404. `deploy` also restarts
+`singlepagers-relay`, which runs `relay/` from the main checkout; the hook
+never publishes `relay/`.
 
 ## Storage
 
@@ -69,5 +81,5 @@ runs each page's inline script under `node:vm` against a fake DOM, with shared
 `dispatch`, and page paths in `test/pages.mjs`. Coverage gate, from an empty
 `.coverage/`: `NODE_V8_COVERAGE=.coverage node --test test/*.test.mjs && node test/coverage.mjs`
 (floors in `test/coverage.mjs`: chess functions 100% / blocks 98%, palaute functions 100% / blocks 98%, yatzy
-functions 96% / blocks 94%). Harness, coverage rationale, and the manual
+functions 96% / blocks 94%, every `relay/*.mjs` 100% functions / ≥90% blocks). Harness, coverage rationale, and the manual
 `test/smoke.html` check: [`docs/testing.md`](docs/testing.md).

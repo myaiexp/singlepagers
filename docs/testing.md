@@ -64,6 +64,31 @@ loaded page (`scoreCategories`, `FREETEXT`) rather than restating ids.
 `legalMoves` / `applyMove`, SAN and game-end rules, storage, and tap wiring;
 `test/chess-fixtures.mjs` has `loadChess` and `perftFor`.
 
+## Agent link and relay tests
+
+- `test/relay-*.test.mjs` run the relay (`relay/`) as a real HTTP server on an
+  ephemeral loopback port. `test/relay-harness.mjs` has `startRelay` (→ `{ url,
+  port, relay, close }`), `req`, `openSse`, `until`, and fixture `envelope()`
+  / `PAGE` headers. Agent requests need `Host: 127.0.0.1:<port>`, because the
+  relay refuses other Hosts. A URL string is normalised by the client, so a
+  raw-path case must pass a `path` in a request options object.
+  `test/relay-server.test.mjs` spawns `relay/server.mjs` with
+  `env: { ...process.env }`, so the child's coverage counts.
+- `test/link-fakes.mjs` replaces `fetch` and `EventSource` in a vm-loaded page
+  with recording fakes. `bootPage(path, { seed, fetchHandler, noNetwork })`
+  returns helpers (`choose`, `link`, `tick`, `retry`, `status`, `blocked`,
+  ...). `test/link-client.test.mjs` and `test/link-commands.test.mjs` run every
+  case for both pages, because each page's copy of the shared block is
+  measured separately.
+- `test/link-drift.test.mjs` fails when the AGENT LINK block differs between
+  `chess.html` and `yatzy.html`, or names page-specific code.
+- `test/page-bridge.mjs` connects a vm-loaded page's `fetch` / `EventSource`
+  to a real relay (`/play/` → `/page/`, with the `Origin` header added), for
+  the end-to-end `test/agent-link-*.test.mjs`. Node has no global
+  `EventSource`, so the bridge parses SSE itself.
+- A real browser against a local relay: `node relay/dev-serve.mjs`
+  ([`agent-link.md`](agent-link.md)).
+
 ## Coverage gate
 
 Page-script coverage cannot come from `node --test
