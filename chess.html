@@ -560,6 +560,9 @@ function parseBlob(b) {
                 wins: statNum(x.wins), draws: statNum(x.draws), losses: statNum(x.losses)
             })),
             whiteSeat: b.whiteSeat,
+            // A missing or malformed id gets a fresh one; neither field makes a blob corrupt.
+            gameId: typeof b.gameId === 'string' && /^[0-9a-f]{16}$/.test(b.gameId) ? b.gameId : newGameId(),
+            rev: statNum(b.rev),
             result: r ? { type: r.type, winner: r.winner } : null,
             counted: b.counted === true,
             running: statNum(b.running),
@@ -569,9 +572,15 @@ function parseBlob(b) {
     };
 }
 
+// 64 random bits, hex: names one game for the agent link.
+function newGameId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(8)), (n) => n.toString(16).padStart(2, '0')).join('');
+}
+
 function freshApp() {
     return {
         seats: DEFAULT_NAMES.map((name) => ({ name, wins: 0, draws: 0, losses: 0 })),
+        gameId: newGameId(), rev: 0,
         whiteSeat: 0, result: null, counted: false, running: 0, banked: { w: 0, b: 0 }, settings: { autoRotate: false }
     };
 }
@@ -625,6 +634,8 @@ function snapshot() {
         v: 1,
         seats: app.seats.map((x) => ({ name: x.name, wins: x.wins, draws: x.draws, losses: x.losses })),
         whiteSeat: app.whiteSeat,
+        gameId: app.gameId,
+        rev: app.rev,
         moves: game.moves.slice(),
         result: app.result,
         counted: app.counted,
@@ -652,6 +663,24 @@ function persist() {
         reportWriteFailure(err);
     }
 }
+
+// ===== AGENT LINK (shared: keep identical in chess.html and yatzy.html) =====
+let linkEvents = [];       // [{ n, seat, type, ... }]
+
+function linkLog(seat, type, fields = {}) {
+    const n = linkEvents.length ? linkEvents[linkEvents.length - 1].n + 1 : 1;
+    linkEvents.push({ n, seat, type, ...fields });
+}
+
+function linkResetLog() {
+    linkEvents = [];
+}
+
+// Placeholder until the link client lands.
+const link = { agentSeat: null };
+function linkAgentSeat() { return link.agentSeat; }
+function linkBlocksInput() { return false; }
+// ===== END AGENT LINK =====
 
 // ===== APP STATE =====
 
@@ -748,8 +777,14 @@ function settleTally() {
     app.counted = true;
 }
 
+function resultOut(r) {
+    return { type: r.type, winner: r.winner, winnerSeat: r.winner ? seatOf(r.winner) : null };
+}
+
 function endGame(result) {
     app.result = result;
+    app.rev += 1;
+    linkLog(null, 'over', { result: resultOut(result) });
     settleTally();
     selected = null;
     pendingPromo = null;
@@ -765,6 +800,10 @@ function init() {
     const ended = evaluateGame(game).end;
     if (!app.result && ended) app.result = ended;
     if (app.result && !app.counted) { settleTally(); persist(); }
+    if (game.moves.length) {
+        linkResetLog();
+        linkLog(null, 'resync', { ply: game.moves.length });
+    }
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
     render();
@@ -775,6 +814,10 @@ function init() {
 function playMove(m) {
     accrue();
     pushMove(game, m, Math.floor(app.running));
+    const ply = game.moves.length - 1;
+    linkLog(seatOf(ply % 2 === 0 ? 'w' : 'b'), 'move',
+        { san: game.sans[ply], uci: game.moves[ply], ms: game.times[ply] });
+    app.rev += 1;
     app.running = 0;
     selected = null;
     pendingPromo = null;
@@ -785,7 +828,7 @@ function playMove(m) {
 }
 
 function tapSquare(sq) {
-    if (app.result || pendingPromo || paused) return;
+    if (linkBlocksInput() || app.result || pendingPromo || paused) return;
     const s = tip(game);
     if (selected !== null) {
         const hits = game.legals[game.legals.length - 1].filter((m) => m.from === selected && m.to === sq);
@@ -798,7 +841,7 @@ function tapSquare(sq) {
 }
 
 function choosePromo(piece) {
-    if (!pendingPromo || paused) return;
+    if (linkBlocksInput() || !pendingPromo || paused) return;
     playMove({ from: pendingPromo.from, to: pendingPromo.to, promo: piece });
 }
 
@@ -813,6 +856,8 @@ function undo() {
     // The running ms belong to the side on move (the undoer's opponent): bank
     // them. The undone ply's ms become the running ply of the side that resumes.
     app.banked[tip(game).turn] += app.running;
+    linkLog(seatOf(opposite(tip(game).turn)), 'undo', { san: game.sans[game.sans.length - 1] });
+    app.rev += 1;
     app.running = popMove(game);
     selected = null;
     pendingPromo = null;
@@ -820,21 +865,29 @@ function undo() {
     render();
 }
 
+function resignSideToMove() {
+    endGame({ type: 'resign', winner: opposite(tip(game).turn) });
+}
+
 function resign() {
-    if (app.result) return;
-    const turn = tip(game).turn;
-    if (!confirm(`${nameOf(turn)}, resign this game?`)) return;
-    endGame({ type: 'resign', winner: opposite(turn) });
+    if (linkBlocksInput() || app.result) return;
+    if (!confirm(`${nameOf(tip(game).turn)}, resign this game?`)) return;
+    resignSideToMove();
 }
 
 function offerDraw() {
-    if (app.result) return;
+    if (linkBlocksInput() || app.result) return;
     const turn = tip(game).turn;
     if (!confirm(`${nameOf(turn)} offers a draw.\n\n${nameOf(opposite(turn))}, do you accept?`)) return;
     endGame({ type: 'agreed', winner: null });
 }
 
 function claimDraw() {
+    if (linkBlocksInput()) return;
+    claimDrawCore();
+}
+
+function claimDrawCore() {
     if (app.result) return;
     const claims = evaluateGame(game).claims;
     if (claims.length) endGame({ type: claims[0], winner: null });
@@ -842,6 +895,9 @@ function claimDraw() {
 
 function newGameStart() {
     app.whiteSeat = 1 - app.whiteSeat;
+    app.gameId = newGameId();
+    app.rev += 1;
+    linkResetLog();
     app.result = null;
     app.counted = false;
     app.running = 0;
@@ -904,6 +960,91 @@ function resetStats() {
     persist();
     render();
 }
+
+// ===== AGENT API =====
+// What an agent reads and does: the same game functions the buttons reach,
+// minus confirm() and the input block.
+
+const chessAgent = {
+    state() {
+        const s = tip(game);
+        const legal = game.legals[game.legals.length - 1];
+        const claims = evaluateGame(game).claims;
+        return {
+            fen: toFEN(s),
+            toMove: s.turn,
+            seats: { w: seatOf('w'), b: seatOf('b') },
+            legal: legal.map((m) => ({ uci: moveToUci(m), san: moveToSAN(s, m) })),
+            moves: game.sans.slice(),
+            lastMove: game.moves.length ? game.moves[game.moves.length - 1] : null,
+            check: inCheck(s, s.turn),
+            result: app.result ? resultOut(app.result) : null,
+            clocks: { w: Math.floor(playerMs('w')), b: Math.floor(playerMs('b')) },
+            claim: app.result || !claims.length ? null : claims[0],
+            paused
+        };
+    },
+
+    envelope() {
+        return {
+            game: 'chess',
+            gameId: app.gameId,
+            seats: app.seats.map((x) => ({ name: x.name })),
+            agentSeat: linkAgentSeat(),
+            turn: app.result ? null : seatOf(tip(game).turn),
+            ply: game.moves.length,
+            over: !!app.result,
+            rev: app.rev,
+            state: chessAgent.state(),
+            events: linkEvents
+        };
+    },
+
+    async run(cmd) {
+        try {
+            const { seat, action, args, gameId } = cmd;
+            if (seat !== linkAgentSeat()) return { ok: false, error: 'not your seat' };
+            if (app.result) return { ok: false, error: 'game over' };
+            if (gameId != null && gameId !== app.gameId) return { ok: false, error: 'stale game' };
+            if (seatOf(tip(game).turn) !== seat) return { ok: false, error: 'not your turn' };
+            if (paused) return { ok: false, error: 'paused' };
+            if (action === 'move') return chessAgent.move(args);
+            if (action === 'resign') {
+                resignSideToMove();
+                return { ok: true };
+            }
+            if (action === 'claimDraw') {
+                if (!evaluateGame(game).claims.length) return { ok: false, error: 'no draw to claim' };
+                claimDrawCore();
+                return { ok: true };
+            }
+            return { ok: false, error: 'unknown action' };
+        } catch (err) {
+            console.error(err);
+            return { ok: false, error: 'page error' };
+        }
+    },
+
+    move(args) {
+        const text = args && args.move;
+        if (typeof text !== 'string') return { ok: false, error: 'bad args' };
+        const s = tip(game);
+        const legal = game.legals[game.legals.length - 1];
+        let hit;
+        if (moveFromUci(text)) {
+            hit = legal.find((m) => moveToUci(m) === text);
+            if (!hit && legal.some((m) => m.promo && moveToUci(m).slice(0, 4) === text)) {
+                return { ok: false, error: 'promotion piece required' };
+            }
+        } else {
+            const bare = (x) => x.replace(/[+#!?]+$/, '');
+            hit = legal.find((m) => bare(moveToSAN(s, m)) === bare(text));
+        }
+        if (!hit) return { ok: false, error: 'illegal move' };
+        playMove(hit);
+        return { ok: true };
+    }
+};
 
 // ===== RENDER =====
 
