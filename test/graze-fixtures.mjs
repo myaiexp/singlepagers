@@ -49,3 +49,27 @@ export function playPeelOrder(run, index) {
     return JSON.stringify({ status: g.status, pegUsed, ticks: g.tickCount });
   })()`));
 }
+
+// Install a getContext on a canvas element that returns a recording 2D context
+// (the dom-stub has none). `calls` is [{ op, args, fillStyle }] in draw order;
+// `ops(name)` filters it.
+export function recordingCanvas(el) {
+  const calls = [];
+  const state = {};
+  const ctx = new Proxy(state, {
+    get(t, prop) {
+      if (prop === 'calls') return calls;
+      if (prop === 'ops') return (name) => calls.filter((c) => c.op === name);
+      if (prop in t) return t[prop];
+      return (...args) => { calls.push({ op: String(prop), args, fillStyle: t.fillStyle }); };
+    },
+    set(t, prop, value) { t[prop] = value; return true; },
+  });
+  el.getContext = () => ctx;
+  return ctx;
+}
+
+// The inline onclick code of every button in a markup string, in order.
+export function onclicks(html) {
+  return [...String(html).matchAll(/onclick="([^"]*)"/g)].map((m) => m[1].replace(/&quot;/g, '"'));
+}

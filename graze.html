@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!-- helm-large-file-ok: single-file app by repo convention -->
-<!-- graze.html: Graze, a pixel-art puzzle where colour snakes eat the picture (model now, view in the next task). -->
+<!-- graze.html: Graze, a pixel-art puzzle where colour snakes eat the picture. Model first, then the view. -->
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -13,9 +13,55 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://mase.fi; font-src 'self' https://mase.fi; img-src 'self' data:; object-src 'none'; base-uri 'self'">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Graze</title>
+    <link rel="stylesheet" href="https://mase.fi/base.css">
+    <style>
+        html, body { margin: 0; background: var(--bg); }
+        body { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+        #app { display: flex; flex-direction: column; height: 100dvh; max-width: 640px; margin: 0 auto; padding: 0 var(--space-3); box-sizing: border-box; }
+        .bar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) 0; flex-wrap: wrap; }
+        .bar h1 { margin: 0; font-size: 16px; }
+        .bar .meta { color: var(--fg-2); font-size: 13px; flex: 1; white-space: nowrap; }
+        .bar .btn { --btn-h: 32px; }
+        #stage { flex: 1 1 0; min-height: 120px; display: flex; align-items: center; justify-content: center; }
+        #board { display: block; }
+        #pegs { display: flex; justify-content: center; gap: var(--space-3); padding: var(--space-3) 0; }
+        .peg { width: 52px; height: 52px; padding: 0; border: 1px solid var(--border-hover); background: var(--bg-surface); color: var(--fg-3); font: inherit; font-weight: 700; font-size: 16px; cursor: pointer; }
+        .peg:disabled { cursor: default; }
+        .peg.held { border-color: rgba(0, 0, 0, 0.6); }
+        .peg.held:disabled { opacity: 0.45; }
+        #tray { display: flex; justify-content: center; gap: var(--space-4); padding: var(--space-2) 0 var(--space-4); min-height: 150px; align-items: flex-start; }
+        .lane { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); min-width: 40px; }
+        .ball { width: 36px; height: 36px; padding: 0; border-radius: 50%; border: 2px solid rgba(0, 0, 0, 0.55); font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; }
+        .ball.dim { opacity: 0.35; }
+        .ball:disabled { cursor: default; }
+        .ball:not(.dim):disabled { opacity: 0.6; }
+        .more { color: var(--fg-3); font-size: 11px; }
+        .modal h2 { margin: 0 0 var(--space-4); font-size: 16px; }
+        .modal p, .modal li { color: var(--fg-2); font-size: 13px; line-height: 1.5; }
+        .modal ul { margin: 0 0 var(--space-4); padding-left: var(--space-5); }
+        .modal .actions { display: flex; gap: var(--space-3); justify-content: flex-end; flex-wrap: wrap; }
+        .modal .actions .btn, .levels .btn { --btn-h: 36px; }
+        .modal { max-height: 85dvh; overflow-y: auto; box-sizing: border-box; }
+        .levels { display: flex; flex-direction: column; gap: var(--space-2); margin-bottom: var(--space-4); }
+        .levels .btn { justify-content: space-between; }
+        .levels .btn.current { border-color: var(--accent); }
+        .mark { color: var(--accent-text); }
+    </style>
 </head>
 <body>
-    <main id="app"><canvas id="board"></canvas></main>
+    <div id="app">
+        <header class="bar">
+            <h1>Graze</h1>
+            <span class="meta"><span id="level"></span> &middot; <span id="active">0/5</span></span>
+            <button class="btn" type="button" onclick="openDialog('levels')">Levels</button>
+            <button class="btn" type="button" onclick="openDialog('help')">Help</button>
+            <button class="btn" type="button" onclick="restartLevel()">Restart</button>
+        </header>
+        <div id="stage"><canvas id="board"></canvas></div>
+        <div id="pegs"></div>
+        <div id="tray"></div>
+    </div>
+    <div id="dialog"></div>
 <script>
 // ===== MODEL =====
 // Pure game logic: pictures, level generation, tick simulation. No DOM access.
@@ -449,7 +495,8 @@ function stepSnake(game, snake, target) {
   snake.body.unshift(next);
   if (snake.body.length > SNAKE_LEN) snake.body.length = SNAKE_LEN;
   const idx = next[1] * game.w + next[0];
-  if (game.cells[idx] === snake.colour) {
+  // Ring cells are not in the grid: without the guard x=-1 or x=w wraps to the far edge.
+  if (inGrid(game, next[0], next[1]) && game.cells[idx] === snake.colour) {
     game.cells[idx] = -1;
     snake.count--;
   }
@@ -471,12 +518,347 @@ function tick(game) {
   }
 }
 
-// ===== state & view hook =====
+
+// ===== state =====
 let game = newGame(LEVELS[0]);
 
-function render() {} // the view arrives with the next task
+// ===== STORAGE =====
+// canonicalBad: the canonical blob is unreadable, so writes divert to the recovery
+// key (read back in its place). recoveryBad: that copy is unreadable too, so both
+// are left alone and progress lives in memory. A refused write is reported once.
+const STORE_KEY = 'graze_v1';
+const RECOVERY_KEY = 'graze_v1_recovery';
+let canonicalBad = false;
+let recoveryBad = false;
+let writeFailed = false;
+let progress = { cleared: [], current: null };
 
-render();
+function parseProgress(b) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
+  if (!Array.isArray(b.cleared) || !b.cleared.every((id) => typeof id === 'string')) return null;
+  if (b.current !== null && typeof b.current !== 'string') return null;
+  return { cleared: b.cleared.slice(), current: b.current };
+}
+
+// { status: 'absent' | 'corrupt' | 'ok', value } for one key.
+function readKey(key, parse) {
+  let raw;
+  try { raw = localStorage.getItem(key); } catch { return { status: 'absent' }; }
+  if (raw === null) return { status: 'absent' };
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return { status: 'corrupt' }; }
+  const value = parse(parsed);
+  return value ? { status: 'ok', value } : { status: 'corrupt' };
+}
+
+function loadProgress() {
+  const stored = readKey(STORE_KEY, parseProgress);
+  if (stored.status !== 'corrupt') return stored.value || { cleared: [], current: null };
+  const recovered = readKey(RECOVERY_KEY, parseProgress);
+  canonicalBad = true;
+  if (recovered.status === 'corrupt') {
+    recoveryBad = true;
+    alert(`Saved Graze progress "${STORE_KEY}" and "${RECOVERY_KEY}" could not be read - both look corrupted.\n\n` +
+          'Both copies are left untouched. This session keeps its progress in memory only.');
+    return { cleared: [], current: null };
+  }
+  alert(`Saved Graze progress "${STORE_KEY}" could not be read - it looks corrupted.\n\n` +
+        `The original is left untouched so it can be recovered. New progress is saved separately under "${RECOVERY_KEY}".`);
+  return recovered.value || { cleared: [], current: null };
+}
+
+function reportWriteFailure(err) {
+  if (writeFailed) return;
+  writeFailed = true;
+  alert(`This browser refused to save (${(err && err.name) || 'storage error'}).\n\nYou can keep playing, but your progress may not be kept.`);
+}
+
+function saveProgress() {
+  if (recoveryBad) return;
+  let target = STORE_KEY;
+  if (canonicalBad) {
+    target = RECOVERY_KEY;
+    if (readKey(target, parseProgress).status === 'corrupt') {
+      recoveryBad = true;
+      return;
+    }
+  }
+  try {
+    localStorage.setItem(target, JSON.stringify({ cleared: progress.cleared, current: progress.current }));
+  } catch (err) {
+    reportWriteFailure(err);
+  }
+}
+
+function resetProgress() {
+  if (!confirm('Reset all cleared levels? This cannot be undone.')) return;
+  // The recovery copy goes too, or it would be read back after the reset.
+  try {
+    localStorage.removeItem(STORE_KEY);
+    localStorage.removeItem(RECOVERY_KEY);
+    canonicalBad = false;
+    recoveryBad = false;
+  } catch (err) {
+    reportWriteFailure(err);
+  }
+  progress = { cleared: [], current: null };
+  startLevel(0);
+}
+
+// The saved level if it still exists, else the first uncleared one, else the first.
+function startIndex() {
+  const saved = LEVELS.findIndex((l) => l.id === progress.current);
+  if (saved >= 0) return saved;
+  const open = LEVELS.findIndex((l) => !progress.cleared.includes(l.id));
+  return open >= 0 ? open : 0;
+}
+
+// ===== VIEW =====
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+const els = {
+  board: document.getElementById('board'),
+  stage: document.getElementById('stage'),
+  pegs: document.getElementById('pegs'),
+  tray: document.getElementById('tray'),
+  active: document.getElementById('active'),
+  level: document.getElementById('level'),
+  dialog: document.getElementById('dialog'),
+};
+const LANE_SHOWN = 4; // balls drawn per lane; the rest are a "+n" count
+const MAX_TICKS_PER_FRAME = 5;
+const EMPTY_DOT = '#1f1f24';
+
+let levelIndex = 0;
+let cell = 0;                 // css px per grid cell, including the ring
+let dpr = 1;
+let prevBodies = new Map();   // snake id -> body before the latest tick, for interpolation
+let acc = 0;
+let lastFrame = null;
+let reported = null;          // the game whose end has been shown
+let dialogName = null;
+let controlsSig = '';
+
+function hexRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function inkFor(hex) {
+  const [r, g, b] = hexRgb(hex);
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? '#000' : '#fff';
+}
+function shade(hex, f) {
+  return `rgb(${hexRgb(hex).map((v) => Math.round(v * f)).join(',')})`;
+}
+
+function sizeCanvas() {
+  const cw = Number(els.stage.clientWidth) || 320;
+  const ch = Number(els.stage.clientHeight) || 320;
+  cell = Math.max(4, Math.floor(Math.min(cw / (game.w + 2), ch / (game.h + 2))));
+  dpr = window.devicePixelRatio || 1;
+  els.board.style.width = `${cell * (game.w + 2)}px`;
+  els.board.style.height = `${cell * (game.h + 2)}px`;
+  els.board.width = Math.round(cell * (game.w + 2) * dpr);
+  els.board.height = Math.round(cell * (game.h + 2) * dpr);
+}
+
+function snakePoints(snake, alpha) {
+  const prev = prevBodies.get(snake.id);
+  return snake.body.map((c, i) => {
+    const old = prev ? prev[i] || prev[prev.length - 1] : c;
+    return [(old[0] + (c[0] - old[0]) * alpha + 1.5) * cell, (old[1] + (c[1] - old[1]) * alpha + 1.5) * cell];
+  });
+}
+
+function renderBoard(alpha) {
+  const ctx = els.board.getContext('2d');
+  const colours = game.level.colours;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cell * (game.w + 2), cell * (game.h + 2));
+  // Empty cells and the ring, as small dots so the route is visible.
+  const dot = Math.max(2, cell * 0.16);
+  ctx.fillStyle = EMPTY_DOT;
+  ctx.beginPath();
+  for (let y = -1; y <= game.h; y++) {
+    for (let x = -1; x <= game.w; x++) {
+      if (inGrid(game, x, y) && game.cells[y * game.w + x] !== -1) continue;
+      ctx.rect((x + 1.5) * cell - dot / 2, (y + 1.5) * cell - dot / 2, dot, dot);
+    }
+  }
+  ctx.fill();
+  for (let y = 0; y < game.h; y++) {
+    for (let x = 0; x < game.w; x++) {
+      const c = game.cells[y * game.w + x];
+      if (c === -1) continue;
+      ctx.fillStyle = colours[c];
+      ctx.fillRect((x + 1) * cell + 0.5, (y + 1) * cell + 0.5, cell - 1, cell - 1);
+    }
+  }
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `bold ${Math.round(cell * 0.5)}px monospace`;
+  for (const snake of game.active) {
+    const colour = colours[snake.colour];
+    const pts = snakePoints(snake, alpha);
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (const p of pts) ctx.lineTo(p[0], p[1]);
+    ctx.strokeStyle = shade(colour, 0.45);
+    ctx.lineWidth = cell * 0.62 + 3;
+    ctx.stroke();
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = cell * 0.62;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(pts[0][0], pts[0][1], cell * 0.36, 0, Math.PI * 2);
+    ctx.fillStyle = colour;
+    ctx.fill();
+    ctx.fillStyle = inkFor(colour);
+    ctx.fillText(String(snake.count), pts[0][0], pts[0][1]);
+  }
+}
+
+function ballButton(ball, lane, front, enabled) {
+  const colour = game.level.colours[ball.colour];
+  const off = front && enabled ? '' : ' disabled';
+  const click = front && enabled ? ` onclick="onBall(${lane})"` : '';
+  return `<button type="button" class="ball${front ? '' : ' dim'}"${off}${click} style="background:${escapeHtml(colour)};color:${inkFor(colour)}">${ball.count}</button>`;
+}
+
+function renderControls() {
+  const sig = JSON.stringify([levelIndex, game.status, game.active.length, game.pegs, game.lanes.map((l) => l.length)]);
+  els.active.textContent = `${game.active.length}/${RULES.activeCap}`;
+  els.level.textContent = `${levelIndex + 1}/${LEVELS.length} ${game.level.name}`;
+  if (sig === controlsSig) return;
+  controlsSig = sig;
+  const enabled = canSend(game);
+  els.pegs.innerHTML = game.pegs.map((p, i) => {
+    if (!p) return `<button type="button" class="peg" disabled aria-label="Empty peg ${i + 1}"></button>`;
+    const colour = game.level.colours[p.colour];
+    return `<button type="button" class="peg held"${enabled ? '' : ' disabled'} onclick="onPeg(${i})" aria-label="Peg ${i + 1}: ${p.count}" style="background:${escapeHtml(colour)};color:${inkFor(colour)}">${p.count}</button>`;
+  }).join('');
+  els.tray.innerHTML = game.lanes.map((queue, lane) => {
+    const balls = queue.slice(0, LANE_SHOWN).map((b, i) => ballButton(b, lane, i === 0, enabled)).join('');
+    const more = queue.length > LANE_SHOWN ? `<span class="more">+${queue.length - LANE_SHOWN}</span>` : '';
+    return `<div class="lane">${balls}${more}</div>`;
+  }).join('');
+}
+
+function render() {
+  renderControls();
+  renderBoard(0);
+}
+
+function onBall(lane) {
+  if (tapBall(game, lane)) renderControls();
+}
+
+function onPeg(i) {
+  if (tapPeg(game, i)) renderControls();
+}
+
+// ----- dialogs -----
+function dialogMarkup(name) {
+  if (name === 'help') {
+    return `<h2>How to play</h2><ul>
+      <li>Tap a ball at the front of a lane to send its snake onto the board. A snake eats cells of its own colour, one per step, and leaves when it has eaten as many as its number.</li>
+      <li>Snakes crawl through the empty ring around the picture and through cells already eaten. They cannot cross uneaten cells of another colour, so peel the picture from the outside in.</li>
+      <li>Parking: when a snake cannot reach any more cells of its colour, it parks on the first free peg of the five and keeps its remaining number.</li>
+      <li>Tap a snake on a peg to send it back out. If nothing of its colour is reachable yet, it parks again.</li>
+      <li>At most 5 snakes can be on the board at once. Taps do nothing until one leaves or parks.</li>
+      <li>You lose when a snake needs a peg and all five are full.</li>
+      <li>If all pegs are full and nothing on them can reach its colour, sending one out just sends it back to a peg. That is not a freeze: Restart, or tap a ball.</li>
+      <li>Eat every cell to win.</li></ul>
+      <div class="actions"><button type="button" class="btn btn-primary" onclick="closeDialog()">Got it</button></div>`;
+  }
+  if (name === 'levels') {
+    const rows = LEVELS.map((l, i) => {
+      const done = progress.cleared.includes(l.id);
+      return `<button type="button" class="btn${i === levelIndex ? ' current' : ''}" onclick="startLevel(${i})"><span>${i + 1}. ${escapeHtml(l.name)}</span><span class="mark">${done ? '&#10003; cleared' : ''}</span></button>`;
+    }).join('');
+    return `<h2>Levels</h2><div class="levels">${rows}</div>
+      <div class="actions"><button type="button" class="btn btn-danger" onclick="resetProgress()">Reset progress</button><button type="button" class="btn" onclick="closeDialog()">Close</button></div>`;
+  }
+  if (name === 'won') {
+    return `<h2>${escapeHtml(game.level.name)} cleared</h2><p>Every cell is eaten.</p>
+      <div class="actions"><button type="button" class="btn" onclick="openDialog('levels')">Levels</button><button type="button" class="btn btn-primary" onclick="nextLevel()">Next</button></div>`;
+  }
+  return `<h2>Out of pegs</h2><p>A snake needed a peg and all five were full.</p>
+    <div class="actions"><button type="button" class="btn" onclick="openDialog('levels')">Levels</button><button type="button" class="btn btn-primary" onclick="restartLevel()">Retry</button></div>`;
+}
+
+function openDialog(name) {
+  dialogName = name;
+  const dismiss = name === 'help' || name === 'levels' ? ' onclick="if (event.target === this) closeDialog()"' : '';
+  els.dialog.innerHTML = `<div class="modal-backdrop"${dismiss}><div class="modal" role="dialog" aria-modal="true">${dialogMarkup(name)}</div></div>`;
+}
+
+function closeDialog() {
+  dialogName = null;
+  els.dialog.innerHTML = '';
+}
+
+function onKey(e) {
+  if (e.key === 'Escape' && (dialogName === 'help' || dialogName === 'levels')) closeDialog();
+}
+
+// ----- levels and the loop -----
+function startLevel(index) {
+  levelIndex = index;
+  game = newGame(LEVELS[index]);
+  prevBodies = new Map();
+  acc = 0;
+  reported = null;
+  controlsSig = '';
+  closeDialog();
+  sizeCanvas();
+  render();
+}
+
+function restartLevel() { startLevel(levelIndex); }
+
+function nextLevel() { startLevel((levelIndex + 1) % LEVELS.length); }
+
+function recordWin() {
+  if (!progress.cleared.includes(game.level.id)) progress.cleared.push(game.level.id);
+  progress.current = LEVELS[(levelIndex + 1) % LEVELS.length].id;
+  saveProgress();
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (lastFrame === null) lastFrame = now;
+  acc += Math.min(now - lastFrame, RULES.tickMs * MAX_TICKS_PER_FRAME);
+  lastFrame = now;
+  let ran = 0;
+  while (acc >= RULES.tickMs && ran < MAX_TICKS_PER_FRAME && game.status === 'playing') {
+    prevBodies = new Map(game.active.map((s) => [s.id, s.body.slice()]));
+    tick(game);
+    acc -= RULES.tickMs;
+    ran++;
+  }
+  if (game.status !== 'playing') acc = 0;
+  acc = Math.min(acc, RULES.tickMs - 1);
+  renderBoard(acc / RULES.tickMs);
+  renderControls();
+  if (game.status !== 'playing' && reported !== game) {
+    reported = game;
+    if (game.status === 'won') recordWin();
+    openDialog(game.status);
+  }
+}
+
+// ===== boot =====
+progress = loadProgress();
+window.addEventListener('resize', () => { sizeCanvas(); renderBoard(0); });
+document.addEventListener('keydown', onKey);
+startLevel(startIndex());
+requestAnimationFrame(frame);
 </script>
 </body>
 </html>

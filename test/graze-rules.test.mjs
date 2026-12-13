@@ -131,3 +131,18 @@ test('findTarget returns the nearest own-colour cell and null when enclosed', ()
   assert.equal(out.green, null);
   assert.ok(out.red >= 1);
 });
+
+test('walking the side ring never eats the cell at the wrapped index on the far edge', () => {
+  // w=5, h=3. The snake spawns under lane 1 (column 3) and runs up the right ring
+  // to the target at (4,0). Ring cell [5,0] would index cell (0,1), a decoy of the same
+  // colour that is farther away than the target, so it must survive the walk.
+  const out = json(`(() => { ${ex(['ggggr', 'rgggg', 'ggggg'], [[], [['r', 1]]])}
+    tapBall(g, 1);
+    const path = [];
+    let n = 0; while (g.active.length && n++ < 50) { tick(g); if (g.active[0]) path.push(g.active[0].body[0]); }
+    return { target: g.cells[4], decoy: g.cells[5], active: g.active.length, path }; })()`);
+  assert.ok(out.path.some(([x]) => x === 5), 'the snake used the right ring');
+  assert.equal(out.target, -1, 'the real target was eaten');
+  assert.equal(out.decoy, 1, 'the decoy at (0,1) is still there');
+  assert.equal(out.active, 0);
+});
