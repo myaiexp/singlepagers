@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- helm-large-file-ok: single-file app by repo convention -->
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -668,7 +669,7 @@
                         <div class="roll-info">
                             Rolls remaining: <span id="rollsRemaining">3</span>
                         </div>
-                        <button class="btn" id="rollBtn" onclick="rollDice()">Roll Dice</button>
+                        <button class="btn" id="rollBtn" onclick="uiRoll()">Roll Dice</button>
                         <div class="scoring-notice" id="scoringNotice">
                             ⚠️ Selecting a category will end your turn
                         </div>
@@ -816,6 +817,37 @@
         // nextTurn so a stale callback cannot land after a turn change.
         let isRolling = false;
         let rollTimer = null;
+        // Callers of run({action:'roll'}) waiting on the settle; each resolves
+        // with { ok: true } at the settle or { ok: false, error } on cancel.
+        let rollWaiters = [];
+        // Dice held going into the roll in flight (indices), logged at the settle.
+        let rollKept = [];
+
+        // Game identity for the agent link. Not persisted: yatzy does not keep
+        // an in-progress game. rev counts state changes an agent cares about.
+        function newGameId() {
+            const bytes = new Uint8Array(8);
+            crypto.getRandomValues(bytes);
+            return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+        }
+        let gameId = newGameId();
+        let rev = 0;
+
+        // ===== AGENT LINK (shared: keep identical in chess.html and yatzy.html) =====
+        let linkEvents = [];
+        function linkLog(seat, type, fields = {}) {
+            const n = linkEvents.length ? linkEvents[linkEvents.length - 1].n + 1 : 1;
+            linkEvents.push({ n, seat, type, ...fields });
+        }
+        function linkResetLog() {
+            linkEvents = [];
+        }
+        // Placeholder until the link client lands in this block.
+        const link = { agentSeat: null };
+        function linkAgentSeat() { return link.agentSeat; }
+        function linkBlocksInput() { return false; }
+        function linkNotify() {}
+        // ===== END AGENT LINK =====
 
         // Pending confetti timers (spawn + per-piece removal), cleared on newGame
         // so a quick "Play Again" can't leak divs from the previous game's burst.
@@ -1229,6 +1261,7 @@
             savePlayersToStorage();
             updatePlayerNamesDisplay();
             closeModal('playerNamesModal');
+            linkNotify();
         }
 
         // ===== STATISTICS MANAGEMENT (keyed by seat id) =====
@@ -1388,7 +1421,10 @@
         function setupDiceListeners() {
             const dice = document.querySelectorAll('.die');
             dice.forEach((die, index) => {
-                die.addEventListener('click', () => toggleKeepDie(index));
+                die.addEventListener('click', () => {
+                    if (linkBlocksInput()) return;
+                    toggleKeepDie(index);
+                });
             });
         }
 
@@ -1396,6 +1432,17 @@
             if (isRolling || !hasRolled || rollsRemaining === 3) return;
             keptDice[index] = !keptDice[index];
             updateDiceDisplay();
+            linkNotify();
+        }
+
+        function uiRoll() {
+            if (linkBlocksInput()) return;
+            rollDice();
+        }
+
+        function uiScore(categoryId) {
+            if (linkBlocksInput()) return;
+            scoreCategory(categoryId);
         }
 
         function cancelPendingRoll() {
@@ -1404,6 +1451,9 @@
                 rollTimer = null;
             }
             isRolling = false;
+            const waiters = rollWaiters;
+            rollWaiters = [];
+            waiters.forEach(w => w({ ok: false, error: 'roll cancelled' }));
         }
 
         function rollDice() {
@@ -1411,6 +1461,7 @@
 
             isRolling = true;
             hasRolled = true;
+            rollKept = keptDice.flatMap((k, i) => (k ? [i] : []));
             currentGameRolls[currentSeatNo]++;
             const dice = document.querySelectorAll('.die');
 
@@ -1435,6 +1486,16 @@
                 // enableScoring() re-renders the scorecard with updated potentials
                 // AND clickable categories — no separate renderScorecard() needed.
                 enableScoring();
+
+                const waiters = rollWaiters;
+                rollWaiters = [];
+                waiters.forEach(w => w({ ok: true }));
+                linkLog(currentSeatNo - 1, 'roll', {
+                    rollNo: 3 - rollsRemaining,
+                    dice: [...diceValues],
+                    kept: rollKept
+                });
+                linkNotify();
             }, 500);
         }
 
@@ -1488,7 +1549,7 @@
                 return `
                     <div class="score-row ${cat.value !== null ? 'filled' : ''} ${clickable ? 'clickable' : ''}"
                          data-cat-id="${cat.id}"
-                         ${clickable ? `onclick="scoreCategory('${cat.id}')"` : ''}>
+                         ${clickable ? `onclick="uiScore('${cat.id}')"` : ''}>
                         <div class="score-label">${cat.name}</div>
                         <div class="score-value">${display}</div>
                     </div>
@@ -1581,6 +1642,11 @@
 
             if (category && category.value === null) {
                 category.value = score;
+                linkLog(currentSeatNo - 1, 'score', {
+                    category: categoryId,
+                    points: score,
+                    dice: [...diceValues]
+                });
 
                 renderScorecard(currentSeatNo);
                 syncReferencePanel();
@@ -1603,6 +1669,7 @@
                 } else {
                     nextTurn();
                 }
+                linkNotify();
             }
         }
 
@@ -1666,11 +1733,13 @@
             document.getElementById('scoringNotice').classList.remove('show');
 
             currentSeatNo = currentSeatNo === 1 ? 2 : 1;
+            rev += 1;
             resetTurnState();
             updateDiceDisplay();
             updateUI();
             renderScorecards();
             rollDice();
+            linkNotify();
         }
 
         function isGameOver() {
@@ -1708,11 +1777,17 @@
 
             // Show the result before persisting it: the overlay holds the only
             // Play Again button, so nothing in the stats write may keep it hidden.
+            rev += 1;
+            linkLog(null, 'over', {
+                totals: [p1.score, p2.score],
+                winner: winner === 0 ? null : winner - 1
+            });
             document.getElementById('winnerText').innerHTML = winnerText;
             document.getElementById('gameOver').classList.add('show');
             createConfetti();
 
             updateGameStatistics(winner, p1, p2);
+            linkNotify();
         }
 
         function createConfetti() {
@@ -1763,6 +1838,9 @@
             cancelPendingRoll();
             clearConfetti();
 
+            gameId = newGameId();
+            rev = 0;
+            linkResetLog();
             currentSeatNo = 1;
             resetTurnState();
             currentGameRolls = { 1: 0, 2: 0 };
@@ -1774,6 +1852,105 @@
             renderScorecards();
             updateUI();
             rollDice();
+            linkNotify();
+        }
+
+        // ===== AGENT API =====
+
+        function allCategories() {
+            return [...scoreCategories.upper.map(c => ({ ...c, section: 'upper' })),
+                    ...scoreCategories.lower.map(c => ({ ...c, section: 'lower' }))];
+        }
+
+        function seatState(seatNo) {
+            const scores = scoresFor(seatNo);
+            const upper = calculateUpperTotal(scores);
+            const values = {};
+            [...scores.upper, ...scores.lower].forEach(c => { values[c.id] = c.value; });
+            return { scores: values, upper, bonus: bonusFor(upper), total: calculateGrandTotal(scores) };
+        }
+
+        function filledCount() {
+            return [player1Scores, player2Scores].reduce(
+                (n, s) => n + [...s.upper, ...s.lower].filter(c => c.value !== null).length, 0);
+        }
+
+        const yatzyAgent = {
+            state() {
+                const potentials = (isRolling || !hasRolled) ? {} : getPotentialScores(scoresFor(currentSeatNo));
+                return {
+                    dice: [...diceValues],
+                    kept: [...keptDice],
+                    rollsLeft: rollsRemaining,
+                    rolling: isRolling,
+                    rolled: hasRolled,
+                    seats: [seatState(1), seatState(2)],
+                    categories: allCategories().map(c => ({ id: c.id, label: c.name, section: c.section })),
+                    potentials
+                };
+            },
+            envelope() {
+                const over = isGameOver();
+                return {
+                    game: 'yatzy',
+                    gameId,
+                    seats: [{ name: players.player1.name }, { name: players.player2.name }],
+                    agentSeat: linkAgentSeat(),
+                    turn: over ? null : currentSeatNo - 1,
+                    ply: filledCount(),
+                    over,
+                    rev,
+                    state: yatzyAgent.state(),
+                    events: linkEvents
+                };
+            },
+            async run(cmd) {
+                try {
+                    return await runAgentCommand(cmd || {});
+                } catch (err) {
+                    console.error(err);
+                    return { ok: false, error: 'page error' };
+                }
+            }
+        };
+
+        function runAgentCommand({ seat, action, args, gameId: wantId }) {
+            if (seat !== linkAgentSeat()) return { ok: false, error: 'not your seat' };
+            if (isGameOver()) return { ok: false, error: 'game over' };
+            if (wantId !== undefined && wantId !== null && wantId !== gameId) return { ok: false, error: 'stale game' };
+            if (currentSeatNo - 1 !== seat) return { ok: false, error: 'not your turn' };
+            if (isRolling) return { ok: false, error: 'rolling' };
+            const a = args || {};
+            switch (action) {
+                case 'roll':
+                    if (rollsRemaining === 0) return { ok: false, error: 'no rolls left' };
+                    return new Promise(resolve => {
+                        rollWaiters.push(resolve);
+                        rollDice();
+                    });
+                case 'keep': {
+                    const d = a.dice;
+                    if (!Array.isArray(d) || new Set(d).size !== d.length ||
+                        !d.every(i => Number.isInteger(i) && i >= 0 && i <= 4)) {
+                        return { ok: false, error: 'bad args' };
+                    }
+                    if (!hasRolled || rollsRemaining === 3) return { ok: false, error: 'nothing rolled' };
+                    keptDice = [0, 1, 2, 3, 4].map(i => d.includes(i));
+                    updateDiceDisplay();
+                    linkNotify();
+                    return { ok: true };
+                }
+                case 'score': {
+                    const cat = [...scoresFor(currentSeatNo).upper, ...scoresFor(currentSeatNo).lower]
+                        .find(c => c.id === a.category);
+                    if (!cat) return { ok: false, error: 'unknown category' };
+                    if (cat.value !== null) return { ok: false, error: 'category filled' };
+                    scoreCategory(cat.id);
+                    return { ok: true };
+                }
+                default:
+                    return { ok: false, error: 'unknown action' };
+            }
         }
 
         init();

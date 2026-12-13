@@ -48,7 +48,7 @@ test('a zero ones score is clickable and shows (0)', () => {
   run('renderScorecard(1, true);');
   const ones = categoryRow(elements.get('scorecardBody1').innerHTML, 'ones');
   assert.match(ones.className, /\bclickable\b/);
-  assert.match(ones.attrs, /onclick="scoreCategory\('ones'\)"/);
+  assert.match(ones.attrs, /onclick="uiScore\('ones'\)"/);
   assert.equal(ones.value, '(0)');
 });
 
