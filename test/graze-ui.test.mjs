@@ -140,7 +140,7 @@ test('a lost game opens the lost dialog; Retry restarts with a fresh tray', () =
   g.run('tapBall(game, 0)');
   loseNow(g);
   assert.equal(g.run('dialogName'), 'lost');
-  assert.match(html(g, 'dialog'), /A snake needed a peg and all five were full/);
+  assert.match(html(g, 'dialog'), new RegExp(`A snake needed a peg and all ${g.run('RULES.pegs')} were full`));
   assert.equal(g.sandbox.localStorage.getItem('graze_v1'), null, 'losing saves nothing');
   g.run(onclicks(html(g, 'dialog')).find((c) => c.includes('restartLevel')));
   assert.equal(g.run('game.status'), 'playing');
@@ -153,7 +153,8 @@ test('Restart in the header and Help open as dialogs; Escape and the backdrop cl
   const g = loadGraze();
   g.run('openDialog("help")');
   const help = html(g, 'dialog');
-  for (const word of [/park/i, /five/i, /5 snakes/, /lose/i, /send/i, /back to a peg/]) assert.match(help, word);
+  const { pegs, activeCap } = json(g.run, 'RULES');
+  for (const word of [/park/i, new RegExp(`all ${pegs} are full`), new RegExp(`${activeCap} snakes`), /lose/i, /send/i, /back to a peg/, /without using a peg/]) assert.match(help, word);
   dispatch(g.run('document'), 'keydown', { key: 'Escape' });
   assert.equal(g.run('dialogName'), null);
   assert.equal(html(g, 'dialog'), '');
@@ -167,19 +168,22 @@ test('Restart in the header and Help open as dialogs; Escape and the backdrop cl
   g.run('closeDialog()');
 });
 
-test('Levels lists every level, marks cleared ones, and tapping one starts it', () => {
+test('Levels lists every level, marks cleared ones, and tapping one starts and saves it', () => {
   const g = loadGraze({ seed: { graze_v1: JSON.stringify({ cleared: ['cat'], current: null }) } });
   g.run('openDialog("levels")');
   const d = html(g, 'dialog');
   const n = g.run('LEVELS.length');
-  assert.equal(onclicks(d).filter((c) => c.startsWith('startLevel')).length, n);
+  assert.equal(onclicks(d).filter((c) => c.startsWith('chooseLevel')).length, n);
   assert.equal((d.match(/cleared<\/span>/g) || []).length, 1);
   const catRow = d.split('<button').find((b) => b.includes('Cat'));
   assert.match(catRow, /cleared/);
-  const pick = onclicks(d).filter((c) => c.startsWith('startLevel'))[3];
+  const pick = onclicks(d).filter((c) => c.startsWith('chooseLevel'))[3];
   g.run(pick);
   assert.equal(g.run('levelIndex'), 3);
   assert.equal(html(g, 'dialog'), '');
+  const saved = JSON.parse(g.sandbox.localStorage.getItem('graze_v1'));
+  assert.equal(saved.current, g.run('LEVELS[3].id'), 'a reload returns to the picked level');
+  assert.deepEqual(saved.cleared, ['cat']);
 });
 
 test('level names in the Levels list are escaped', () => {

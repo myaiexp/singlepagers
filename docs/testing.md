@@ -54,7 +54,7 @@ as `loadError`.
 - `createExcelJSStub()` in `test/palaute-fixtures.mjs` is shared by the
   Excel-export tests.
 
-Paths come from `test/pages.mjs` (`YATZY_PATH`, `PALAUTE_PATH`, `CHESS_PATH`, `REPO_ROOT`).
+Paths come from `test/pages.mjs` (`YATZY_PATH`, `PALAUTE_PATH`, `CHESS_PATH`, `GRAZE_PATH`, `REPO_ROOT`).
 `test/yatzy-fixtures.mjs` has `scorecardTotalling(run, upper, lower)`, built
 from the page's own `scoreCategories`: fixtures read the data model from the
 loaded page (`scoreCategories`, `FREETEXT`) rather than restating ids.
@@ -63,6 +63,12 @@ loaded page (`scoreCategories`, `FREETEXT`) rather than restating ids.
 `test/chess-*.test.mjs` cover chess.html: perft counts through the page's own
 `legalMoves` / `applyMove`, SAN and game-end rules, storage, and tap wiring;
 `test/chess-fixtures.mjs` has `loadChess` and `perftFor`.
+
+`test/graze-*.test.mjs` cover graze.html: the generator (conservation, lane
+order, determinism), tick rules on hand-built levels (`gameExpr`), a peel-order
+replay that must win every picture without a peg (`playPeelOrder`), storage,
+and the view. The stub has no canvas, so `recordingCanvas(el)` in
+`test/graze-fixtures.mjs` installs a recording 2D context.
 
 ## Agent link and relay tests
 

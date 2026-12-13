@@ -4,8 +4,10 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <!-- Self-contained page apart from the mase.fi design-system stylesheet. 'unsafe-inline'
-         is required for the page's inline style and script; object-src 'none' + base-uri
+    <!-- Self-contained page apart from the mase.fi design-system stylesheet (base.css and its
+         JetBrains Mono font). style-src and font-src name https://mase.fi so they also load
+         when the page is served from localhost. 'unsafe-inline' is required for the page's
+         inline style, script and onclick handlers; object-src 'none' + base-uri
          'self' harden against plugin/base-tag injection. The mase.fi nginx sub_filter injects
          https://static.cloudflareinsights.com/beacon.min.js just before the
          closing head tag. This policy must keep blocking that script and its report;
@@ -768,18 +770,18 @@ function dialogMarkup(name) {
     return `<h2>How to play</h2><ul>
       <li>Tap a ball at the front of a lane to send its snake onto the board. A snake eats cells of its own colour, one per step, and leaves when it has eaten as many as its number.</li>
       <li>Snakes crawl through the empty ring around the picture and through cells already eaten. They cannot cross uneaten cells of another colour, so peel the picture from the outside in.</li>
-      <li>Parking: when a snake cannot reach any more cells of its colour, it parks on the first free peg of the five and keeps its remaining number.</li>
+      <li>Parking: when a snake cannot reach any more cells of its colour, it parks on the first free peg of the ${RULES.pegs} and keeps its remaining number.</li>
       <li>Tap a snake on a peg to send it back out. If nothing of its colour is reachable yet, it parks again.</li>
-      <li>At most 5 snakes can be on the board at once. Taps do nothing until one leaves or parks.</li>
-      <li>You lose when a snake needs a peg and all five are full.</li>
+      <li>At most ${RULES.activeCap} snakes can be on the board at once. Taps do nothing until one leaves or parks.</li>
+      <li>You lose when a snake needs a peg and all ${RULES.pegs} are full.</li>
       <li>If all pegs are full and nothing on them can reach its colour, sending one out just sends it back to a peg. That is not a freeze: Restart, or tap a ball.</li>
-      <li>Eat every cell to win.</li></ul>
+      <li>Eat every cell to win. Every level can be cleared without using a peg.</li></ul>
       <div class="actions"><button type="button" class="btn btn-primary" onclick="closeDialog()">Got it</button></div>`;
   }
   if (name === 'levels') {
     const rows = LEVELS.map((l, i) => {
       const done = progress.cleared.includes(l.id);
-      return `<button type="button" class="btn${i === levelIndex ? ' current' : ''}" onclick="startLevel(${i})"><span>${i + 1}. ${escapeHtml(l.name)}</span><span class="mark">${done ? '&#10003; cleared' : ''}</span></button>`;
+      return `<button type="button" class="btn${i === levelIndex ? ' current' : ''}" onclick="chooseLevel(${i})"><span>${i + 1}. ${escapeHtml(l.name)}</span><span class="mark">${done ? '&#10003; cleared' : ''}</span></button>`;
     }).join('');
     return `<h2>Levels</h2><div class="levels">${rows}</div>
       <div class="actions"><button type="button" class="btn btn-danger" onclick="resetProgress()">Reset progress</button><button type="button" class="btn" onclick="closeDialog()">Close</button></div>`;
@@ -788,7 +790,7 @@ function dialogMarkup(name) {
     return `<h2>${escapeHtml(game.level.name)} cleared</h2><p>Every cell is eaten.</p>
       <div class="actions"><button type="button" class="btn" onclick="openDialog('levels')">Levels</button><button type="button" class="btn btn-primary" onclick="nextLevel()">Next</button></div>`;
   }
-  return `<h2>Out of pegs</h2><p>A snake needed a peg and all five were full.</p>
+  return `<h2>Out of pegs</h2><p>A snake needed a peg and all ${RULES.pegs} were full.</p>
     <div class="actions"><button type="button" class="btn" onclick="openDialog('levels')">Levels</button><button type="button" class="btn btn-primary" onclick="restartLevel()">Retry</button></div>`;
 }
 
@@ -818,6 +820,13 @@ function startLevel(index) {
   closeDialog();
   sizeCanvas();
   render();
+}
+
+// Picking a level from the list makes it the one a reload returns to.
+function chooseLevel(index) {
+  progress.current = LEVELS[index].id;
+  saveProgress();
+  startLevel(index);
 }
 
 function restartLevel() { startLevel(levelIndex); }
