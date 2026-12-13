@@ -1,10 +1,15 @@
-// Aggregate NODE_V8_COVERAGE for vm-loaded page scripts; fail below the floors.
+// Aggregate NODE_V8_COVERAGE for vm-loaded page scripts and relay modules; fail below the floors.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const PAGES = ['chess.html', 'palaute.html', 'yatzy.html'];
+
+export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const RELAY_URL_PREFIX = `${pathToFileURL(join(REPO_ROOT, 'relay')).href}/`;
+// A manual tool for real-browser checks, never run by the suite or the service.
+export const RELAY_EXCLUDED = new Set(['relay/dev-serve.mjs']);
 
 // Current measured function-entry rate, rounded down: chess 113/113 = 100%,
 // palaute 160/160 = 100%, yatzy 105/109 = 96.3%. A ratchet, not a target: raise it when coverage rises.
@@ -13,6 +18,18 @@ export const FLOORS = {
   'chess.html': 100,
   'palaute.html': 100,
   'yatzy.html': 96,
+  // Every relay module is entered by the relay suites; a new one needs both floors
+  // (coverage.test.mjs fails a relay/*.mjs on disk without them).
+  'relay/agent-routes.mjs': 100,
+  'relay/app.mjs': 100,
+  'relay/commands.mjs': 100,
+  'relay/envelope.mjs': 100,
+  'relay/http-util.mjs': 100,
+  'relay/page-routes.mjs': 100,
+  'relay/rooms.mjs': 100,
+  'relay/server.mjs': 100,
+  'relay/stream.mjs': 100,
+  'relay/usage.mjs': 100,
 };
 
 // Current measured block rate, rounded down: chess 535/542 = 98.7%, palaute 423/431 = 98.1%,
@@ -24,6 +41,18 @@ export const BLOCK_FLOORS = {
   'chess.html': 98,
   'palaute.html': 98,
   'yatzy.html': 94,
+  // Relay block rates measured 2026-12-13, rounded down (server.mjs is measured
+  // through the child processes relay-server.test.mjs spawns). Never below 90.
+  'relay/agent-routes.mjs': 98,
+  'relay/app.mjs': 94,
+  'relay/commands.mjs': 100,
+  'relay/envelope.mjs': 100,
+  'relay/http-util.mjs': 97,
+  'relay/page-routes.mjs': 97,
+  'relay/rooms.mjs': 100,
+  'relay/server.mjs': 94,
+  'relay/stream.mjs': 93,
+  'relay/usage.mjs': 100,
 };
 
 export function percent(entered, total) {
@@ -31,10 +60,19 @@ export function percent(entered, total) {
   return Math.round((1000 * entered) / total) / 10;
 }
 
+// Every measured file: the pages, then each relay module with a floor.
+export const TARGETS = [...PAGES, ...Object.keys(FLOORS).filter((f) => f.startsWith('relay/')).sort()];
+
+// A page's vm script ('chess.html#script'), or a relay module loaded from this repo's relay/ dir.
 export function pageFromUrl(url) {
   const s = String(url);
   for (const page of PAGES) {
     if (s.includes(`${page}#script`)) return page;
+  }
+  if (s.startsWith(RELAY_URL_PREFIX)) {
+    const name = s.slice(RELAY_URL_PREFIX.length);
+    const file = `relay/${name}`;
+    if (/^[a-z0-9-]+\.mjs$/.test(name) && !RELAY_EXCLUDED.has(file)) return file;
   }
   return null;
 }
@@ -120,10 +158,12 @@ export function readCoverageFiles(dir) {
 }
 
 export function summarize(dir) {
-  const byPage = Object.fromEntries(PAGES.map((p) => [p, new Map()]));
+  const byPage = Object.fromEntries(TARGETS.map((p) => [p, new Map()]));
   for (const script of readCoverageFiles(dir)) {
     const page = pageFromUrl(script?.url);
     if (!page) continue;
+    // A relay module with no floor still gets a row, which fails until it is given one.
+    if (!byPage[page]) byPage[page] = new Map();
     const map = byPage[page];
     for (const fn of script.functions || []) {
       const ranges = rangesOf(fn);
@@ -137,7 +177,7 @@ export function summarize(dir) {
       entry.rangeSets.push(ranges);
     }
   }
-  return PAGES.map((page) => {
+  return Object.keys(byPage).map((page) => {
     const map = byPage[page];
     const total = map.size;
     const entered = [...map.values()].filter((entry) => entry.count > 0).length;
@@ -164,6 +204,7 @@ export function summarize(dir) {
 
 function statusOf(row) {
   if (row.ok) return 'ok';
+  if (row.floor === undefined || row.blockFloor === undefined) return 'FAIL no floor';
   const fnOk = row.total > 0 && row.pct >= row.floor;
   const blockOk = row.blockTotal > 0 && row.blockPct >= row.blockFloor;
   if (!fnOk && !blockOk) return 'FAIL';
@@ -171,23 +212,25 @@ function statusOf(row) {
   return 'FAIL blocks';
 }
 
+const WIDTH = 22;
+
 export function formatReport(rows) {
   const lines = [
-    'page          fn hit  fn tot   fn %  fn floor  blk hit  blk tot   blk %  blk floor  status',
+    `${'file'.padEnd(WIDTH)}  fn hit  fn tot   fn %  fn floor  blk hit  blk tot   blk %  blk floor  status`,
   ];
   for (const r of rows) {
     const pct = r.pct.toFixed(1).padStart(5);
     const blockPct = r.blockPct.toFixed(1).padStart(5);
     lines.push([
-      r.page.padEnd(13),
+      r.page.padEnd(WIDTH),
       String(r.entered).padStart(6),
       String(r.total).padStart(6),
       `${pct}%`,
-      `${String(r.floor).padStart(7)}%`,
+      `${String(r.floor ?? '-').padStart(7)}%`,
       String(r.blocks).padStart(7),
       String(r.blockTotal).padStart(7),
       `${blockPct}%`,
-      `${String(r.blockFloor).padStart(8)}%`,
+      `${String(r.blockFloor ?? '-').padStart(8)}%`,
       statusOf(r),
     ].join('  '));
   }
@@ -204,7 +247,8 @@ export function main(argv = process.argv, env = process.env, io = console) {
     const rows = summarize(dir);
     io.log(formatReport(rows));
     if (rows.some((r) => !r.ok)) {
-      const need = PAGES.map((p) => `${p} functions ≥ ${FLOORS[p]}%, blocks ≥ ${BLOCK_FLOORS[p]}%`).join('; ');
+      const need = rows.filter((r) => !r.ok)
+        .map((r) => `${r.page} functions ≥ ${r.floor ?? '?'}%, blocks ≥ ${r.blockFloor ?? '?'}%`).join('; ');
       io.error(`coverage below floor (need ${need})`);
       return 1;
     }

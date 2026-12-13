@@ -148,6 +148,7 @@
             <button class="act primary" id="claimBtn" onclick="claimDraw()" hidden>Claim draw</button>
             <button class="act" id="newBtn" onclick="newGame()">New game</button>
         </div>
+        <div class="box" id="agentLink"></div>
         <label class="opt"><input type="checkbox" id="autoRotate" onchange="toggleAutoRotate(this.checked)"> Auto-rotate each turn</label>
         <div class="box">
             <div id="stats"></div>
@@ -560,6 +561,9 @@ function parseBlob(b) {
                 wins: statNum(x.wins), draws: statNum(x.draws), losses: statNum(x.losses)
             })),
             whiteSeat: b.whiteSeat,
+            // A missing or malformed id gets a fresh one; neither field makes a blob corrupt.
+            gameId: typeof b.gameId === 'string' && /^[0-9a-f]{16}$/.test(b.gameId) ? b.gameId : newGameId(),
+            rev: statNum(b.rev),
             result: r ? { type: r.type, winner: r.winner } : null,
             counted: b.counted === true,
             running: statNum(b.running),
@@ -569,9 +573,15 @@ function parseBlob(b) {
     };
 }
 
+// 64 random bits, hex: names one game for the agent link.
+function newGameId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(8)), (n) => n.toString(16).padStart(2, '0')).join('');
+}
+
 function freshApp() {
     return {
         seats: DEFAULT_NAMES.map((name) => ({ name, wins: 0, draws: 0, losses: 0 })),
+        gameId: newGameId(), rev: 0,
         whiteSeat: 0, result: null, counted: false, running: 0, banked: { w: 0, b: 0 }, settings: { autoRotate: false }
     };
 }
@@ -625,6 +635,8 @@ function snapshot() {
         v: 1,
         seats: app.seats.map((x) => ({ name: x.name, wins: x.wins, draws: x.draws, losses: x.losses })),
         whiteSeat: app.whiteSeat,
+        gameId: app.gameId,
+        rev: app.rev,
         moves: game.moves.slice(),
         result: app.result,
         counted: app.counted,
@@ -652,6 +664,316 @@ function persist() {
         reportWriteFailure(err);
     }
 }
+
+// ===== AGENT LINK (shared: keep identical in chess.html and yatzy.html) =====
+// Event log: both seats, append-only per game, never persisted.
+let linkEvents = [];       // [{ n, seat, type, ... }]
+
+function linkLog(seat, type, fields = {}) {
+    const n = linkEvents.length ? linkEvents[linkEvents.length - 1].n + 1 : 1;
+    linkEvents.push({ n, seat, type, ...fields });
+}
+
+function linkResetLog() {
+    linkEvents = [];
+}
+
+// Link client. Off by default: while status is 'off' nothing here touches the
+// network. Page specifics (storage, envelope, rendering) come from the adapter
+// each page defines outside this block. Nothing here throws into game code.
+const LINK_LOGIN_URL = 'https://db.mase.fi/login';
+const link = {
+    agentSeat: null, roomId: null, status: 'off', es: null, inFlight: false, dirty: false,
+    backoffMs: 0, retryTimer: null, seen: [],   // seen: the last 50 command ids
+    epoch: 0, sending: null, lastSent: null, forced: false
+};
+
+function linkAgentSeat() { return link.agentSeat; }
+
+function linkUrl(tail = '') { return `/play/rooms/${link.roomId}${tail}`; }
+
+function linkSetStatus(status) {
+    if (link.status === status) return;
+    link.status = status;
+    try { linkRefresh(); } catch (err) { console.error(err); }
+}
+
+function linkStopTimers() {
+    if (link.retryTimer !== null) clearTimeout(link.retryTimer);
+    link.retryTimer = null;
+}
+
+function linkCloseStream() {
+    if (link.es) link.es.close();
+    link.es = null;
+}
+
+function linkRetryLater() {
+    if (link.retryTimer !== null) return;
+    link.backoffMs = Math.min(link.backoffMs ? link.backoffMs * 2 : 1000, 30000);
+    link.retryTimer = setTimeout(() => {
+        link.retryTimer = null;
+        linkPublish(true);
+    }, link.backoffMs);
+}
+
+function linkOpenStream() {
+    linkCloseStream();
+    const es = new EventSource(linkUrl('/commands'));
+    link.es = es;
+    es.addEventListener('open', () => {
+        if (link.es !== es) return;
+        link.backoffMs = 0;
+        linkPublish(true);
+    });
+    // readyState 2: the browser gave up (a non-200 on the stream, e.g. 401 or 5xx).
+    // The probe publish decides the status, paced by the backoff: a PUT that keeps
+    // succeeding while the stream keeps failing must not spin.
+    es.addEventListener('error', () => {
+        if (link.es !== es) return;
+        if (es.readyState === 2) {
+            linkCloseStream();
+            linkSetStatus('connecting');
+            linkRetryLater();
+        } else if (link.status === 'linked') linkSetStatus('connecting');
+    });
+    es.addEventListener('replaced', () => {
+        if (link.es !== es) return;
+        link.epoch += 1;
+        linkCloseStream();
+        linkStopTimers();
+        link.inFlight = false;
+        link.dirty = false;
+        linkSetStatus('open in another tab');
+    });
+    es.addEventListener('command', (ev) => { if (link.es === es) linkOnCommand(ev.data); });
+}
+
+// One PUT at a time. `force` sends even an unchanged envelope (stream open,
+// retry, tab visible); otherwise an envelope equal to the last accepted one is
+// skipped, which is what stops chess's render() -> linkNotify() from looping.
+async function linkPublish(force) {
+    try {
+        if (link.status === 'off' || link.status === 'open in another tab' ||
+            link.status === 'sign-in needed' || (!force && link.status === 'unreachable') || typeof fetch !== 'function' || !linkCanPublish()) return;
+        const body = JSON.stringify(linkEnvelope());
+        if (link.inFlight) {
+            if (force || body !== link.sending) link.dirty = true;
+            if (force) link.forced = true;
+            return;
+        }
+        if (!force && body === link.lastSent) return;
+        const epoch = link.epoch;
+        link.inFlight = true;
+        link.sending = body;
+        link.dirty = false;
+        link.forced = false;
+        let res = null;
+        try {
+            res = await fetch(linkUrl(), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+        } catch (err) {
+            console.warn('agent link: publish failed', err);
+        }
+        if (epoch !== link.epoch) return;
+        link.inFlight = false;
+        await linkPublished(res, body);
+        if (link.dirty && link.epoch === epoch) linkPublish(link.forced);
+    } catch (err) {
+        link.inFlight = false;
+        console.error(err);
+    }
+}
+
+async function linkPublished(res, body) {
+    if (res && res.ok) {
+        link.lastSent = body;
+        // The backoff resets once the whole link works: here with the stream
+        // already open, else on the stream's open event.
+        if (link.es && link.es.readyState === 1) link.backoffMs = 0;
+        linkStopTimers();
+        if (!link.es || link.es.readyState === 2) linkOpenStream();
+        linkSetStatus(link.es.readyState === 1 ? 'linked' : 'connecting');
+    } else if (res && res.status === 401) {
+        linkCloseStream();
+        linkStopTimers();
+        linkSetStatus('sign-in needed');
+    } else {
+        if (res) console.warn('agent link: relay answered', res.status, await res.text().catch(() => ''));
+        linkSetStatus('unreachable');
+        linkRetryLater();
+    }
+}
+
+function linkNotify() { linkPublish(false); }
+
+function linkNudge() {
+    agentBumpRev();
+    linkNotify();
+}
+
+function linkOnVisible() {
+    if (!document.hidden) linkPublish(true);
+}
+
+async function linkOnCommand(data) {
+    try {
+        if (link.status === 'off' || link.status === 'open in another tab') return;
+        const cmd = JSON.parse(data);
+        if (link.seen.includes(cmd.id)) return;
+        link.seen.push(cmd.id);
+        if (link.seen.length > 50) link.seen.shift();
+        let out;
+        try { out = await linkRun(cmd); } catch (err) { console.error(err); out = { ok: false, error: 'page error' }; }
+        const body = { id: cmd.id, ok: !!(out && out.ok) };
+        if (!body.ok) body.error = (out && out.error) || 'page error';
+        body.room = linkEnvelope();
+        const res = await fetch(linkUrl('/results'), {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        });
+        if (!res.ok) console.warn('agent link: results rejected', res.status);
+    } catch (err) {
+        console.warn('agent link: command failed', err);
+    }
+}
+
+function linkStart() {
+    link.backoffMs = 0;
+    link.lastSent = null;
+    if (typeof fetch !== 'function' || typeof EventSource !== 'function') {
+        link.status = 'unreachable';
+        return;
+    }
+    link.status = 'connecting';
+    linkPublish(true);
+}
+
+function linkInit() {
+    try {
+        const pref = linkPrefRead();
+        link.agentSeat = pref.agentSeat;
+        link.roomId = pref.roomId;
+        document.addEventListener('visibilitychange', linkOnVisible);
+        if (link.agentSeat !== null) linkStart();
+    } catch (err) {
+        console.error(err);
+    }
+}
+
+// Control handler: 'off' | '0' | '1'.
+function linkChoose(value) {
+    try {
+        const wasOn = link.status !== 'off';
+        link.epoch += 1;
+        link.inFlight = false;
+        link.dirty = false;
+        linkStopTimers();
+        linkCloseStream();
+        if (value === 'off') {
+            if (wasOn && link.roomId && typeof fetch === 'function') {
+                fetch(linkUrl(), { method: 'DELETE', keepalive: true }).catch((err) => console.warn('agent link: leave failed', err));
+            }
+            link.agentSeat = null;
+            link.status = 'off';
+            linkPrefWrite({ agentSeat: null, roomId: link.roomId });
+        } else {
+            link.agentSeat = Number(value);
+            if (!link.roomId) {
+                link.roomId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+            }
+            linkPrefWrite({ agentSeat: link.agentSeat, roomId: link.roomId });
+            linkStart();
+        }
+        linkRefresh();
+    } catch (err) {
+        console.error(err);
+    }
+}
+
+// The agent's turn is blocked for the human only while the link is live.
+function linkBlocksInput() {
+    return link.status === 'linked' && link.agentSeat !== null && linkEnvelope().turn === link.agentSeat;
+}
+
+function linkControlHtml() {
+    const names = linkSeatNames();
+    const current = link.agentSeat === null ? 'off' : String(link.agentSeat);
+    const opt = (value, label) => `<option value="${value}"${value === current ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+    let html = `<label class="opt">Agent plays <select aria-label="Agent plays" onchange="linkChoose(this.value)">` +
+        opt('off', 'Off') + opt('0', names[0]) + opt('1', names[1]) +
+        `</select></label> <span class="link-status">${escapeHtml(link.status)}</span>`;
+    if (linkBlocksInput()) html += ` <button class="${LINK_BTN_CLASS}" onclick="linkNudge()">Nudge</button>`;
+    if (link.status === 'sign-in needed') {
+        html += ` <a href="${LINK_LOGIN_URL}" target="_blank" rel="noopener">Sign in</a>`;
+    }
+    return html;
+}
+// ===== END AGENT LINK =====
+
+// Adapter: what the shared block needs from chess.
+const LINK_PREF_KEY = 'chess_link';
+const LINK_RECOVERY_KEY = LINK_PREF_KEY + '_recovery';
+const LINK_BTN_CLASS = 'act';
+let linkCanonicalBad = false;   // chess_link unreadable: writes divert to the recovery key
+let linkRecoveryBad = false;    // ...and that copy is unreadable too: memory only
+let linkShownHtml = null;
+
+function parseLinkPref(p) {
+    const plain = p !== null && typeof p === 'object' && !Array.isArray(p);
+    const ok = plain && (p.agentSeat === null || p.agentSeat === 0 || p.agentSeat === 1) &&
+        (p.roomId === null || (typeof p.roomId === 'string' && /^[0-9a-f]{32}$/.test(p.roomId)));
+    return ok ? { agentSeat: p.agentSeat, roomId: p.roomId } : null;
+}
+
+function linkPrefRead() {
+    const off = { agentSeat: null, roomId: null };
+    const stored = readKey(LINK_PREF_KEY, parseLinkPref);
+    if (stored.status !== 'corrupt') return stored.value || off;
+    const recovered = readKey(LINK_RECOVERY_KEY, parseLinkPref);
+    linkCanonicalBad = true;
+    if (recovered.status === 'corrupt') {
+        linkRecoveryBad = true;
+        alert(`⚠ Saved agent link setting "${LINK_PREF_KEY}" and "${LINK_RECOVERY_KEY}" could not be read - both look corrupted.\n\n` +
+              'Both copies are left untouched. This session keeps the setting in memory only.');
+        return off;
+    }
+    alert(`⚠ Saved agent link setting "${LINK_PREF_KEY}" could not be read - it looks corrupted.\n\n` +
+          `The original is left untouched so it can be recovered. The setting is saved separately under "${LINK_RECOVERY_KEY}".`);
+    return recovered.value || off;
+}
+
+function linkPrefWrite(pref) {
+    if (linkRecoveryBad) return;
+    let target = LINK_PREF_KEY;
+    if (linkCanonicalBad) {
+        target = LINK_RECOVERY_KEY;
+        if (readKey(target, () => true).status === 'corrupt') {
+            linkRecoveryBad = true;
+            return;
+        }
+    }
+    try {
+        localStorage.setItem(target, JSON.stringify(pref));
+    } catch (err) {
+        reportWriteFailure(err);
+    }
+}
+
+function linkEnvelope() { return chessAgent.envelope(); }
+function linkRun(cmd) { return chessAgent.run(cmd); }
+function linkCanPublish() { return true; }
+function linkSeatNames() { return app.seats.map((x) => x.name); }
+function agentBumpRev() { app.rev += 1; persist(); }
+
+// Called from render(); the control's markup is only rewritten when it changes,
+// so an open select survives the many renders a game makes.
+function renderAgentLink() {
+    const html = linkControlHtml();
+    if (html === linkShownHtml) return;
+    linkShownHtml = html;
+    $('agentLink').innerHTML = html;
+}
+
+function linkRefresh() { render(); }
 
 // ===== APP STATE =====
 
@@ -748,8 +1070,14 @@ function settleTally() {
     app.counted = true;
 }
 
+function resultOut(r) {
+    return { type: r.type, winner: r.winner, winnerSeat: r.winner ? seatOf(r.winner) : null };
+}
+
 function endGame(result) {
     app.result = result;
+    app.rev += 1;
+    linkLog(null, 'over', { result: resultOut(result) });
     settleTally();
     selected = null;
     pendingPromo = null;
@@ -765,8 +1093,13 @@ function init() {
     const ended = evaluateGame(game).end;
     if (!app.result && ended) app.result = ended;
     if (app.result && !app.counted) { settleTally(); persist(); }
+    if (game.moves.length) {
+        linkResetLog();
+        linkLog(null, 'resync', { ply: game.moves.length });
+    }
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
+    linkInit();
     render();
 }
 
@@ -775,6 +1108,10 @@ function init() {
 function playMove(m) {
     accrue();
     pushMove(game, m, Math.floor(app.running));
+    const ply = game.moves.length - 1;
+    linkLog(seatOf(ply % 2 === 0 ? 'w' : 'b'), 'move',
+        { san: game.sans[ply], uci: game.moves[ply], ms: game.times[ply] });
+    app.rev += 1;
     app.running = 0;
     selected = null;
     pendingPromo = null;
@@ -785,7 +1122,7 @@ function playMove(m) {
 }
 
 function tapSquare(sq) {
-    if (app.result || pendingPromo || paused) return;
+    if (linkBlocksInput() || app.result || pendingPromo || paused) return;
     const s = tip(game);
     if (selected !== null) {
         const hits = game.legals[game.legals.length - 1].filter((m) => m.from === selected && m.to === sq);
@@ -798,7 +1135,7 @@ function tapSquare(sq) {
 }
 
 function choosePromo(piece) {
-    if (!pendingPromo || paused) return;
+    if (linkBlocksInput() || !pendingPromo || paused) return;
     playMove({ from: pendingPromo.from, to: pendingPromo.to, promo: piece });
 }
 
@@ -813,6 +1150,8 @@ function undo() {
     // The running ms belong to the side on move (the undoer's opponent): bank
     // them. The undone ply's ms become the running ply of the side that resumes.
     app.banked[tip(game).turn] += app.running;
+    linkLog(seatOf(opposite(tip(game).turn)), 'undo', { san: game.sans[game.sans.length - 1] });
+    app.rev += 1;
     app.running = popMove(game);
     selected = null;
     pendingPromo = null;
@@ -820,21 +1159,29 @@ function undo() {
     render();
 }
 
+function resignSideToMove() {
+    endGame({ type: 'resign', winner: opposite(tip(game).turn) });
+}
+
 function resign() {
-    if (app.result) return;
-    const turn = tip(game).turn;
-    if (!confirm(`${nameOf(turn)}, resign this game?`)) return;
-    endGame({ type: 'resign', winner: opposite(turn) });
+    if (linkBlocksInput() || app.result) return;
+    if (!confirm(`${nameOf(tip(game).turn)}, resign this game?`)) return;
+    resignSideToMove();
 }
 
 function offerDraw() {
-    if (app.result) return;
+    if (linkBlocksInput() || app.result) return;
     const turn = tip(game).turn;
     if (!confirm(`${nameOf(turn)} offers a draw.\n\n${nameOf(opposite(turn))}, do you accept?`)) return;
     endGame({ type: 'agreed', winner: null });
 }
 
 function claimDraw() {
+    if (linkBlocksInput()) return;
+    claimDrawCore();
+}
+
+function claimDrawCore() {
     if (app.result) return;
     const claims = evaluateGame(game).claims;
     if (claims.length) endGame({ type: claims[0], winner: null });
@@ -842,6 +1189,9 @@ function claimDraw() {
 
 function newGameStart() {
     app.whiteSeat = 1 - app.whiteSeat;
+    app.gameId = newGameId();
+    app.rev += 1;
+    linkResetLog();
     app.result = null;
     app.counted = false;
     app.running = 0;
@@ -904,6 +1254,91 @@ function resetStats() {
     persist();
     render();
 }
+
+// ===== AGENT API =====
+// What an agent reads and does: the same game functions the buttons reach,
+// minus confirm() and the input block.
+
+const chessAgent = {
+    state() {
+        const s = tip(game);
+        const legal = game.legals[game.legals.length - 1];
+        const claims = evaluateGame(game).claims;
+        return {
+            fen: toFEN(s),
+            toMove: s.turn,
+            seats: { w: seatOf('w'), b: seatOf('b') },
+            legal: legal.map((m) => ({ uci: moveToUci(m), san: moveToSAN(s, m) })),
+            moves: game.sans.slice(),
+            lastMove: game.moves.length ? game.moves[game.moves.length - 1] : null,
+            check: inCheck(s, s.turn),
+            result: app.result ? resultOut(app.result) : null,
+            clocks: { w: Math.floor(playerMs('w')), b: Math.floor(playerMs('b')) },
+            claim: app.result || !claims.length ? null : claims[0],
+            paused
+        };
+    },
+
+    envelope() {
+        return {
+            game: 'chess',
+            gameId: app.gameId,
+            seats: app.seats.map((x) => ({ name: x.name })),
+            agentSeat: linkAgentSeat(),
+            turn: app.result ? null : seatOf(tip(game).turn),
+            ply: game.moves.length,
+            over: !!app.result,
+            rev: app.rev,
+            state: chessAgent.state(),
+            events: linkEvents
+        };
+    },
+
+    async run(cmd) {
+        try {
+            const { seat, action, args, gameId } = cmd;
+            if (seat !== linkAgentSeat()) return { ok: false, error: 'not your seat' };
+            if (app.result) return { ok: false, error: 'game over' };
+            if (gameId != null && gameId !== app.gameId) return { ok: false, error: 'stale game' };
+            if (seatOf(tip(game).turn) !== seat) return { ok: false, error: 'not your turn' };
+            if (paused) return { ok: false, error: 'paused' };
+            if (action === 'move') return chessAgent.move(args);
+            if (action === 'resign') {
+                resignSideToMove();
+                return { ok: true };
+            }
+            if (action === 'claimDraw') {
+                if (!evaluateGame(game).claims.length) return { ok: false, error: 'no draw to claim' };
+                claimDrawCore();
+                return { ok: true };
+            }
+            return { ok: false, error: 'unknown action' };
+        } catch (err) {
+            console.error(err);
+            return { ok: false, error: 'page error' };
+        }
+    },
+
+    move(args) {
+        const text = args && args.move;
+        if (typeof text !== 'string') return { ok: false, error: 'bad args' };
+        const s = tip(game);
+        const legal = game.legals[game.legals.length - 1];
+        let hit;
+        if (moveFromUci(text)) {
+            hit = legal.find((m) => moveToUci(m) === text);
+            if (!hit && legal.some((m) => m.promo && moveToUci(m).slice(0, 4) === text)) {
+                return { ok: false, error: 'promotion piece required' };
+            }
+        } else {
+            const bare = (x) => x.replace(/[+#!?]+$/, '');
+            hit = legal.find((m) => bare(moveToSAN(s, m)) === bare(text));
+        }
+        if (!hit) return { ok: false, error: 'illegal move' };
+        playMove(hit);
+        return { ok: true };
+    }
+};
 
 // ===== RENDER =====
 
@@ -1041,7 +1476,9 @@ function render() {
     renderStrips();
     renderPanel();
     renderOverlays();
+    renderAgentLink();
     syncClock();
+    linkNotify();
 }
 
 init();

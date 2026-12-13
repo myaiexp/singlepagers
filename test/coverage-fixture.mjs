@@ -3,8 +3,8 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { main } from './coverage.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { main, REPO_ROOT, TARGETS } from './coverage.mjs';
 
 const cli = join(dirname(fileURLToPath(import.meta.url)), 'coverage.mjs');
 
@@ -50,6 +50,17 @@ export function functionsWithBlocks(fnEntered, fnTotal, blockCovered, blockTotal
   return fns;
 }
 
+export function relayUrl(file) {
+  return pathToFileURL(join(REPO_ROOT, file)).href;
+}
+
+// Every relay module with a floor, fully covered, so a page-focused fixture
+// is judged on its pages alone.
+export function relayScripts() {
+  return TARGETS.filter((f) => f.startsWith('relay/'))
+    .map((f) => ({ url: relayUrl(f), functions: mix(3, 3, 'r') }));
+}
+
 export function writeDir(files) {
   const dir = mkdtempSync(join(tmpdir(), 'sp-cov-'));
   for (const [name, result] of Object.entries(files)) {
@@ -73,7 +84,7 @@ export function runAt(page, entered, total) {
   const rates = { 'yatzy.html': [105, 109], 'palaute.html': [160, 160], 'chess.html': [99, 99], [page]: [entered, total] };
   return runMain(writeDir({
     'coverage-a.json': Object.entries(rates).map(([p, [e, t]]) =>
-      ({ url: `${p}#script`, functions: mix(e, t, p[0]) })),
+      ({ url: `${p}#script`, functions: mix(e, t, p[0]) })).concat(relayScripts()),
   }));
 }
 
@@ -89,6 +100,7 @@ export function runShaped(page, fnEntered, fnTotal, blockCovered, blockTotal) {
       },
       { url: `${other}#script`, functions: mix(otherFn[0], otherFn[1], other[0]) },
       { url: 'chess.html#script', functions: mix(99, 99, 'c') },
+      ...relayScripts(),
     ],
   }));
 }

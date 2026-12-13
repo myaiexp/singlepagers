@@ -3,11 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BLOCK_FLOORS, FLOORS, percent, summarize } from './coverage.mjs';
-import { coverageCli, fn, mix, runAt, runMain, writeDir } from './coverage-fixture.mjs';
+import { BLOCK_FLOORS, FLOORS, pageFromUrl, percent, RELAY_EXCLUDED, REPO_ROOT, summarize } from './coverage.mjs';
+import { coverageCli, fn, mix, relayScripts, relayUrl, runAt, runMain, writeDir } from './coverage-fixture.mjs';
 
 test('percent rounds to one decimal', () => {
   assert.equal(percent(160, 160), 100);
@@ -110,6 +110,7 @@ test('main exits 0 at the measured rates (160/160, 105/109 and 99/99)', () => {
       { url: 'yatzy.html#script', functions: mix(105, 109, 'y') },
       { url: 'palaute.html#script', functions: mix(160, 160, 'p') },
       { url: 'chess.html#script', functions: mix(99, 99, 'c') },
+      ...relayScripts(),
     ],
   });
   const { code, out } = runMain(dir);
@@ -139,4 +140,42 @@ test('node test/coverage.mjs exits 1 on a missing dir (documented CLI)', () => {
   }));
   assert.equal(r.status, 1);
   assert.match(`${r.stderr}${r.stdout}`, /no V8 coverage directory/);
+});
+
+test('pageFromUrl maps a relay module in this repo and ignores dev-serve and other trees', () => {
+  assert.equal(pageFromUrl(relayUrl('relay/rooms.mjs')), 'relay/rooms.mjs');
+  assert.equal(pageFromUrl(relayUrl('relay/dev-serve.mjs')), null);
+  assert.equal(pageFromUrl('file:///elsewhere/node_modules/x/relay/rooms.mjs'), null);
+  assert.equal(pageFromUrl(relayUrl('relay/sub/rooms.mjs')), null);
+  assert.equal(pageFromUrl(relayUrl('test/relay-rooms.test.mjs')), null);
+});
+
+test('every relay module on disk has both floors, at least 100% functions and 90% blocks', () => {
+  const files = readdirSync(join(REPO_ROOT, 'relay'))
+    .filter((n) => n.endsWith('.mjs'))
+    .map((n) => `relay/${n}`)
+    .filter((f) => !RELAY_EXCLUDED.has(f));
+  assert.ok(files.length > 0);
+  for (const f of files) {
+    assert.equal(FLOORS[f], 100, f);
+    assert.ok(BLOCK_FLOORS[f] >= 90, f);
+  }
+});
+
+test('summarize reports a relay module, and one with no floor fails', () => {
+  const dir = writeDir({
+    'coverage-a.json': [
+      { url: relayUrl('relay/rooms.mjs'), functions: mix(4, 4, 'r') },
+      { url: relayUrl('relay/unfloored.mjs'), functions: mix(2, 2, 'u') },
+    ],
+  });
+  const rows = summarize(dir);
+  const rooms = rows.find((r) => r.page === 'relay/rooms.mjs');
+  assert.equal(rooms.entered, 4);
+  assert.equal(rooms.ok, true);
+  const loose = rows.find((r) => r.page === 'relay/unfloored.mjs');
+  assert.equal(loose.ok, false);
+  const { out } = runMain(dir);
+  assert.match(out, /relay\/unfloored\.mjs .*FAIL no floor/);
+  assert.match(out, /relay\/rooms\.mjs .*ok/);
 });

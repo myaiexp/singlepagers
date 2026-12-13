@@ -21,13 +21,14 @@ test('every yatzy onclick handler is a function in the page realm', () => {
   assert.deepEqual(names, [
     'showStatsModal',
     'showPlayerNamesModal',
-    'rollDice',
+    'uiRoll',
     'newGame',
     'applyPlayerNameEdit',
     'closeModal',
     'closeModal',
     'confirmResetStats',
-    'scoreCategory',
+    'linkNudge',
+    'uiScore',
   ]);
   const { run, loadError } = loadPage(YATZY_PATH);
   assert.equal(loadError, undefined, loadError && loadError.stack);
