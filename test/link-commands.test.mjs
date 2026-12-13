@@ -259,6 +259,18 @@ test('yatzy: the Roll button is disabled while the link blocks the agent turn', 
   assert.equal(p.el('rollBtn').disabled, false);
 });
 
+test('yatzy: a status change after the roll settles keeps the human scoring rows live; the agent turn offers none', async () => {
+  const p = await bootPage(YATZY_PATH);
+  const live = () => /onclick="uiScore\(/.test(p.el('scorecardBody1').innerHTML);
+  assert.equal(live(), true);
+  await p.link('1');
+  assert.equal(p.status(), 'linked');
+  assert.equal(live(), true);
+  await p.link('0');
+  assert.equal(p.blocked(), true);
+  assert.equal(live(), false);
+});
+
 test('chess: the unrelated envelope clock does not break the control cache', async () => {
   const p = await bootPage(CHESS_PATH);
   p.run('render()');

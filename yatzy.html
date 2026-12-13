@@ -1110,8 +1110,11 @@
             document.getElementById('agentLink').innerHTML = html;
         }
 
+        // A status change can land mid-turn, after the roll settled: keep the
+        // active card's scoring rows live then, as enableScoring() left them.
         function linkRefresh() {
             renderScorecards();
+            if (hasRolled && !isRolling && !isGameOver()) renderScorecard(currentSeatNo, true);
             updateUI();
         }
 
@@ -1848,6 +1851,8 @@
         }
 
         function renderScorecard(seatNo, enableClick = false) {
+            // On the agent's turn the rows are not offered to the human (uiScore also refuses).
+            if (linkBlocksInput()) enableClick = false;
             const scores = scoresFor(seatNo);
             const container = document.getElementById(`scorecardBody${seatNo}`);
 
