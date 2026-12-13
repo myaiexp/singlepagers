@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateEnvelope, isRoomId } from '../relay/envelope.mjs';
-import { createRoomStore } from '../relay/rooms.mjs';
+import { createRoomStore, SEEN_KEYS_MAX } from '../relay/rooms.mjs';
 
 const mk = (o = {}) => ({
   game: 'yatzy', gameId: 'k3f9', seats: [{ name: 'Mase' }, { name: 'Juno' }],
@@ -119,6 +119,18 @@ test('a new gameId clears seen keys, so rev 0 of the new game stamps', () => {
   assert.equal(s.get(ID(1)).dueSeq, 2);
   s.publish(ID(1), mk({ gameId: 'other', turn: 1, rev: 0 }));
   assert.equal(s.get(ID(1)).dueSeq, 2);
+});
+
+test('seen due keys stay bounded: the oldest is dropped past SEEN_KEYS_MAX', () => {
+  const s = createRoomStore();
+  for (let rev = 0; rev < SEEN_KEYS_MAX + 10; rev++) s.publish(ID(1), mk({ turn: 1, rev }));
+  const room = s.get(ID(1));
+  assert.equal(room.seenDueKeys.size, SEEN_KEYS_MAX);
+  assert.equal(room.dueSeq, SEEN_KEYS_MAX + 10);
+  assert.equal(room.seenDueKeys.has(`${room.envelope.gameId}:${SEEN_KEYS_MAX + 9}`), true);
+  // The current key is still known, so republishing it does not re-stamp.
+  s.publish(ID(1), mk({ turn: 1, rev: SEEN_KEYS_MAX + 9 }));
+  assert.equal(s.get(ID(1)).dueSeq, SEEN_KEYS_MAX + 10);
 });
 
 test('dueAfter returns only due rooms above after, ascending; cursor is the highest issued', () => {

@@ -1,6 +1,8 @@
 // In-memory room store: versions, due stamping, change listeners and idle expiry.
 import { randomBytes } from 'node:crypto';
 
+export const SEEN_KEYS_MAX = 64;
+
 export function createRoomStore({ now = Date.now, maxRooms = 50, idleMs = 12 * 3600e3 } = {}) {
   const boot = randomBytes(16).toString('hex');
   const rooms = new Map();
@@ -23,6 +25,8 @@ export function createRoomStore({ now = Date.now, maxRooms = 50, idleMs = 12 * 3
       const key = `${envelope.gameId}:${envelope.over ? 'over' : envelope.rev}`;
       if (!room.seenDueKeys.has(key)) {
         room.seenDueKeys.add(key);
+        // rev only grows within a game, so old keys never come back; keep the set bounded.
+        if (room.seenDueKeys.size > SEEN_KEYS_MAX) room.seenDueKeys.delete(room.seenDueKeys.values().next().value);
         room.dueSeq = ++counter;
       }
     }

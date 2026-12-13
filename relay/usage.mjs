@@ -16,8 +16,9 @@ ENDPOINTS
                                             { "seat": 0|1, "action": "...", "args": {...}, "gameId": "..." }
                                             answers { ok, error?, room } once the page has answered
 Send Host 127.0.0.1:<port>, localhost:<port> or [::1]:<port>. Requests with an
-Origin header or any forwarding header (X-Forwarded-*, X-Real-IP, Forwarded,
-CF-Connecting-IP) are refused with 403 forbidden.
+Origin header, a Sec-Fetch-Site other than none, or any forwarding header
+(X-Forwarded-*, X-Real-IP, Forwarded, CF-Connecting-IP) are refused with 403
+forbidden.
 
 ENVELOPE FIELDS (room = meta fields plus state and events)
   id, game ("chess" | "yatzy"), gameId, seats [{name},{name}], agentSeat (0, 1 or null),

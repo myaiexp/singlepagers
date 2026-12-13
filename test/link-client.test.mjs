@@ -114,11 +114,13 @@ for (const [name, path, key] of [['chess', CHESS_PATH, 'chess_link'], ['yatzy', 
     mode = 'ok';
     p.retry();
     await p.tick();
-    assert.equal(p.retryMs(), 0);
     assert.equal(p.timers.length, 0);
     assert.equal(p.es.instances.length, 1);
+    // The backoff holds until the stream opens too: a PUT alone is not a working link.
+    assert.equal(p.retryMs(), 30000);
     p.es.last().open();
     await p.tick();
+    assert.equal(p.retryMs(), 0);
     assert.equal(p.status(), 'linked');
     mode = 'status';
     await p.nudge();
@@ -202,6 +204,11 @@ for (const [name, path, key] of [['chess', CHESS_PATH, 'chess_link'], ['yatzy', 
     const n = p.fetch.puts().length;
     es.fail(2);
     await p.tick();
+    // The probe waits out the backoff, so a stream that keeps failing cannot spin.
+    assert.equal(p.fetch.puts().length, n);
+    assert.equal(p.retryMs(), 1000);
+    p.retry();
+    await p.tick();
     assert.equal(p.fetch.puts().length, n + 1);
     assert.equal(p.es.instances.length, 2);
     assert.equal(p.status(), 'connecting');
@@ -211,6 +218,24 @@ for (const [name, path, key] of [['chess', CHESS_PATH, 'chess_link'], ['yatzy', 
     await p.tick();
     assert.equal(p.fetch.puts().length, n + 1);
     assert.equal(p.fetch.results().length, 0);
+  });
+
+  t('a stream that fails fatally while every PUT succeeds backs off, and resets once it opens', async () => {
+    const p = await bootPage(path);
+    await p.link('0');
+    const seen = [];
+    for (let i = 0; i < 3; i++) {
+      p.es.last().fail(2);
+      await p.tick();
+      seen.push(p.retryMs());
+      p.retry();
+      await p.tick();
+    }
+    assert.deepEqual(seen, [1000, 2000, 4000]);
+    p.es.last().open();
+    await p.tick();
+    assert.equal(p.retryMs(), 0);
+    assert.equal(p.status(), 'linked');
   });
 
   t('replaced → EventSource closed, open in another tab, no further publishes, commands ignored', async () => {
@@ -231,6 +256,22 @@ for (const [name, path, key] of [['chess', CHESS_PATH, 'chess_link'], ['yatzy', 
     assert.equal(p.blocked(), false);
     es.emit('replaced');
     assert.equal(p.timers.length, 0);
+  });
+
+  t('replaced while a PUT is in flight leaves no stuck in-flight flag', async () => {
+    const p = await bootPage(path);
+    await p.link('0');
+    p.fetch.hold();
+    p.run('linkPublish(true)');
+    await p.tick();
+    assert.equal(p.run('link.inFlight'), true);
+    const held = p.fetch.calls[p.fetch.calls.length - 1];
+    p.es.last().emit('replaced');
+    assert.equal(p.run('link.inFlight'), false);
+    held.resolve(response(200, '{}'));
+    await p.tick();
+    assert.equal(p.status(), 'open in another tab');
+    assert.equal(p.run('link.inFlight'), false);
   });
 
 }

@@ -20,7 +20,9 @@ export function agentRoutes({ store, streams, commands, bodyCap, waitMaxMs, wait
   const guarded = (handler, { json = false } = {}) => async (req, res, params) => {
     const h = req.headers;
     const hosts = ['127.0.0.1', 'localhost', '[::1]'].map((n) => `${n}:${req.socket.localPort}`);
-    if (FORWARDING.some((k) => h[k] !== undefined) || h.origin !== undefined || !hosts.includes(h.host)) {
+    // Sec-Fetch-Site other than 'none' is a browser request some page started.
+    const browser = h['sec-fetch-site'] !== undefined && h['sec-fetch-site'] !== 'none';
+    if (FORWARDING.some((k) => h[k] !== undefined) || h.origin !== undefined || browser || !hosts.includes(h.host)) {
       return fail(res, 403, 'forbidden');
     }
     if (json && !String(h['content-type'] || '').startsWith('application/json')) {

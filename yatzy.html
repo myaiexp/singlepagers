@@ -890,17 +890,28 @@
             linkCloseStream();
             const es = new EventSource(linkUrl('/commands'));
             link.es = es;
-            es.addEventListener('open', () => { if (link.es === es) linkPublish(true); });
+            es.addEventListener('open', () => {
+                if (link.es !== es) return;
+                link.backoffMs = 0;
+                linkPublish(true);
+            });
+            // readyState 2: the browser gave up (a non-200 on the stream, e.g. 401 or 5xx).
+            // The probe publish decides the status, paced by the backoff: a PUT that keeps
+            // succeeding while the stream keeps failing must not spin.
             es.addEventListener('error', () => {
                 if (link.es !== es) return;
-                if (es.readyState === 2) linkPublish(true);
-                else if (link.status === 'linked') linkSetStatus('connecting');
+                if (es.readyState === 2) {
+                    linkCloseStream();
+                    linkSetStatus('connecting');
+                    linkRetryLater();
+                } else if (link.status === 'linked') linkSetStatus('connecting');
             });
             es.addEventListener('replaced', () => {
                 if (link.es !== es) return;
                 link.epoch += 1;
                 linkCloseStream();
                 linkStopTimers();
+                link.inFlight = false;
                 link.dirty = false;
                 linkSetStatus('open in another tab');
             });
@@ -945,7 +956,9 @@
         async function linkPublished(res, body) {
             if (res && res.ok) {
                 link.lastSent = body;
-                link.backoffMs = 0;
+                // The backoff resets once the whole link works: here with the stream
+                // already open, else on the stream's open event.
+                if (link.es && link.es.readyState === 1) link.backoffMs = 0;
                 linkStopTimers();
                 if (!link.es || link.es.readyState === 2) linkOpenStream();
                 linkSetStatus(link.es.readyState === 1 ? 'linked' : 'connecting');

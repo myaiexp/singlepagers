@@ -247,6 +247,11 @@ test('agent request with X-Forwarded-For, Origin or Host evil.example is 403', a
     assert.deepEqual([x.status, x.json.error], [403, 'forbidden'], h);
   }
   assert.equal((await get(r, '/agent/rooms', { Origin: 'https://mase.fi' })).status, 403);
+  // A browser navigation some page started (no Origin on a top-level GET) is refused too;
+  // one the user typed ('none') and non-browser clients (no header) are not.
+  assert.equal((await get(r, '/agent/rooms', { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await get(r, '/agent/rooms', { 'Sec-Fetch-Site': 'same-site' })).status, 403);
+  assert.equal((await get(r, '/agent/rooms', { 'Sec-Fetch-Site': 'none' })).status, 200);
   assert.equal((await get(r, '/agent/rooms', { Host: 'evil.example' })).status, 403);
   assert.equal((await get(r, '/agent/rooms', { Host: '127.0.0.1:1' })).status, 403);
   assert.equal((await get(r, '/agent/rooms', { Host: `localhost:${r.port}` })).status, 200);
