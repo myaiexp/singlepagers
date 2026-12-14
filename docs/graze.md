@@ -35,16 +35,27 @@ dialog and the lost message read their numbers from `RULES`.
 
 ## Levels are generated
 
-The only authored content is `PICTURES`: an id, a name, and rows of
-`PALETTE` letters, with `.` for transparent cells. `buildLevel` derives the
-rest:
+The only authored content is `SCENES`: an id, a name, an `aspect`
+(height / width) and a list of shapes painted in order. `rasterize(scene,
+ART.width)` turns a scene into rows of `PALETTE` letters (`.` is transparent),
+and `PICTURES` is derived from those rows. `buildLevel` derives the rest.
+
+Design space: `x` runs 0..100 across the width, `y` runs 0..100*aspect, and a
+cell samples its centre. A scene is `{ id, name, aspect, shapes }`, and a shape
+is one of `{ fill }` (whole picture), `rect: [x, y, w, h]`, `circle: [cx, cy,
+r]`, `ellipse: [cx, cy, rx, ry]` (`rect` and `ellipse` take `rot` degrees),
+`poly: [[x, y], ...]` (even-odd) or `line: [[x, y], ...]` with `width`. Each
+has `fill` and/or `stroke`; `stroke` paints the cells inside the shape that have
+a 4-neighbour outside it, so a shape touching the picture edge gets an edge
+outline unless it overshoots the 0..100 box. A shape with neither throws.
+Every pair of letters in one scene must be at least 48 apart in RGB.
 
 1. **`peelOrder`.** Repeatedly take every colour whose flood region is
    non-empty. A flood region is that colour's cells connected to the outside
    through empty cells and its own colour. Pick one with a PRNG seeded from
    the picture id, then clear that region.
 2. **Balls.** Each step is split into balls of near-equal size, at most
-   `maxBall = clamp(round(cells / 12), 6, 30)` cells each.
+   `maxBallFor(cells) = clamp(round(0.75 * sqrt(cells)), 6, 60)` cells each.
 3. **Lanes.** There are `clamp(round(sqrt(balls)), 3, 5)` lanes. Balls are
    dealt in peel order to a seeded-random lane whose length is within one of
    the shortest.
@@ -59,11 +70,12 @@ order for every picture and asserts a win with no peg ever used.
 
 ## Adding a picture
 
-Append to `PICTURES`. Rows must all have the same length and use only
-`PALETTE` letters, and the picture must be original art. Run
-`node --test test/graze-*.test.mjs`. Parsing, conservation and solvability
-are checked for every picture, and the level's position comes from its
-difficulty.
+Append a scene to `SCENES`: a full background, 8 or more shapes with dark
+outlines on the main subjects, 6-14 colours, and original art. Run
+`node --test test/graze-*.test.mjs`. Fill, colour count and distance, tray
+quality (at most 110 balls, at most 20% under 5 cells), conservation and
+solvability are checked for every scene, and the level's position comes from
+its difficulty.
 
 ## Storage
 

@@ -6,20 +6,22 @@ import { loadGraze } from './graze-fixtures.mjs';
 
 const { run } = loadGraze();
 const json = (expr) => JSON.parse(run(`JSON.stringify(${expr})`));
+const artWidth = run('ART.width');
 
-test('there are at least 12 pictures, 8-16 cells a side, unique ids, equal rows', () => {
+test('there are at least 12 pictures, ART.width wide, 44-56 rows, unique ids, equal rows', () => {
   const info = json(`PICTURES.map((p) => ({ id: p.id, h: p.rows.length, w: p.rows.map((r) => r.length) }))`);
   assert.ok(info.length >= 12);
   assert.equal(new Set(info.map((i) => i.id)).size, info.length);
   for (const i of info) {
     assert.ok(i.w.every((w) => w === i.w[0]), `${i.id} ragged`);
-    assert.ok(i.w[0] >= 8 && i.w[0] <= 16 && i.h >= 8 && i.h <= 16, `${i.id} size ${i.w[0]}x${i.h}`);
+    assert.equal(i.w[0], artWidth, `${i.id} width`);
+    assert.ok(i.h >= 44 && i.h <= 56, `${i.id} size ${i.w[0]}x${i.h}`);
   }
 });
 
-test('every picture parses with 2-6 colours', () => {
+test('every picture parses with 6-14 colours', () => {
   const n = json(`PICTURES.map((p) => parsePicture(p).colours.length)`);
-  for (const c of n) assert.ok(c >= 2 && c <= 6, `colours ${c}`);
+  for (const c of n) assert.ok(c >= 6 && c <= 14, `colours ${c}`);
 });
 
 test('a ragged picture and an unknown letter throw naming the id', () => {
@@ -50,7 +52,7 @@ test('every lane is an in-order subsequence of the peel order', () => {
 test('ball counts are within 1..maxBall and lanes are balanced', () => {
   const bad = json(`LEVELS.filter((l) => {
     const total = l.peel.reduce((n, b) => n + b.count, 0);
-    const maxBall = clamp(Math.round(total / 12), 6, 30);
+    const maxBall = maxBallFor(total);
     const lens = l.lanes.map((x) => x.length);
     return l.peel.some((b) => b.count < 1 || b.count > maxBall)
       || Math.max(...lens) - Math.min(...lens) > 2
@@ -63,7 +65,7 @@ test('balls of one step differ in size by at most 1', () => {
   assert.equal(run(`LEVELS.every((l) => {
     let i = 0;
     return l.steps.every((s) => {
-      const n = Math.ceil(s.cells.length / clamp(Math.round(l.steps.reduce((a, t) => a + t.cells.length, 0) / 12), 6, 30));
+      const n = Math.ceil(s.cells.length / maxBallFor(l.steps.reduce((a, t) => a + t.cells.length, 0)));
       const sizes = l.peel.slice(i, i + n).map((b) => b.count);
       i += n;
       return Math.max(...sizes) - Math.min(...sizes) <= 1;
