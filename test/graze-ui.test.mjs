@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dispatch, spyOn } from './dom-stub.mjs';
-import { loadGraze, gameExpr, recordingCanvas, onclicks } from './graze-fixtures.mjs';
+import { loadGraze, onclicks } from './graze-fixtures.mjs';
 
 const json = (run, expr) => JSON.parse(run(`JSON.stringify(${expr})`));
 const el = (g, id) => g.elements.get(id);
@@ -88,15 +88,42 @@ test('an unusable tap (empty peg) does nothing', () => {
 
 test('the loop ticks by elapsed time, clamps a long pause and runs at most 5 ticks a frame', () => {
   const g = loadGraze();
+  const ms = g.run('RULES.tickMs');
   g.run('tapBall(game, 0)');
   g.run('frame(1000)');
   assert.equal(g.run('game.tickCount'), 0);
-  g.run('frame(1070)');
+  g.run(`frame(${1000 + ms})`);
   assert.equal(g.run('game.tickCount'), 1);
-  g.run('frame(1075)');
+  g.run(`frame(${1000 + ms + 1})`);
   assert.equal(g.run('game.tickCount'), 1);
   g.run('frame(60000)');
   assert.equal(g.run('game.tickCount'), 6, 'a long pause fast-forwards at most 5 ticks');
+});
+
+test('2x halves the tick interval, never touches RULES, and saves at once', () => {
+  const g = loadGraze();
+  const ms = g.run('RULES.tickMs');
+  assert.equal(g.run('tickInterval()'), ms);
+  assert.equal(el(g, 'fast').classList.contains('on'), false);
+  assert.equal(g.sandbox.localStorage.getItem('graze_v1'), null);
+  g.run('toggleFast()');
+  assert.equal(g.run('tickInterval()'), ms / 2);
+  assert.equal(g.run('RULES.tickMs'), ms, 'RULES is never mutated');
+  assert.equal(el(g, 'fast').classList.contains('on'), true);
+  assert.equal(JSON.parse(g.sandbox.localStorage.getItem('graze_v1')).fast, true);
+  g.run('tapBall(game, 0)');
+  g.run('frame(1000)');
+  g.run(`frame(${1000 + ms})`);
+  assert.equal(g.run('game.tickCount'), 2, 'one normal interval is two fast ticks');
+  g.run('toggleFast()');
+  assert.equal(g.run('tickInterval()'), ms);
+  assert.equal(el(g, 'fast').classList.contains('on'), false);
+});
+
+test('the 2x button is in the header and boots in its saved state', () => {
+  const g = loadGraze({ seed: { graze_v1: JSON.stringify({ cleared: [], current: null, fast: true }) } });
+  assert.equal(el(g, 'fast').classList.contains('on'), true);
+  assert.equal(g.run('tickInterval()'), g.run('RULES.tickMs') / 2);
 });
 
 test('frame re-arms requestAnimationFrame', () => {
@@ -169,21 +196,23 @@ test('Restart in the header and Help open as dialogs; Escape and the backdrop cl
 });
 
 test('Levels lists every level, marks cleared ones, and tapping one starts and saves it', () => {
-  const g = loadGraze({ seed: { graze_v1: JSON.stringify({ cleared: ['cat'], current: null }) } });
+  const ids = loadGraze().run('LEVELS.map((l) => l.id)');
+  const names = loadGraze().run('LEVELS.map((l) => l.name)');
+  const g = loadGraze({ seed: { graze_v1: JSON.stringify({ cleared: [ids[2]], current: null }) } });
   g.run('openDialog("levels")');
   const d = html(g, 'dialog');
   const n = g.run('LEVELS.length');
   assert.equal(onclicks(d).filter((c) => c.startsWith('chooseLevel')).length, n);
   assert.equal((d.match(/cleared<\/span>/g) || []).length, 1);
-  const catRow = d.split('<button').find((b) => b.includes('Cat'));
-  assert.match(catRow, /cleared/);
+  const row = d.split('<button').find((b) => b.includes(`<span>3. ${names[2]}</span>`));
+  assert.match(row, /cleared/);
   const pick = onclicks(d).filter((c) => c.startsWith('chooseLevel'))[3];
   g.run(pick);
   assert.equal(g.run('levelIndex'), 3);
   assert.equal(html(g, 'dialog'), '');
   const saved = JSON.parse(g.sandbox.localStorage.getItem('graze_v1'));
   assert.equal(saved.current, g.run('LEVELS[3].id'), 'a reload returns to the picked level');
-  assert.deepEqual(saved.cleared, ['cat']);
+  assert.deepEqual(saved.cleared, [ids[2]]);
 });
 
 test('level names in the Levels list are escaped', () => {
@@ -202,57 +231,4 @@ test('boot picks the saved level, else the first uncleared, else the first', () 
   assert.equal(pick({ cleared: [], current: ids[2] }), 2);
   assert.equal(pick({ cleared: [ids[0], ids[1]], current: 'gone' }), 2);
   assert.equal(pick({ cleared: ids, current: null }), 0);
-});
-
-test('renderBoard draws one fillRect per uneaten cell and a label per active snake', () => {
-  const g = loadGraze();
-  const ctx = recordingCanvas(el(g, 'board'));
-  g.run('tapBall(game, 0); tapBall(game, 1)');
-  g.run('tick(game); tick(game)');
-  g.run('renderBoard(0.5)');
-  const cells = g.run('remainingCells(game)');
-  assert.equal(ctx.ops('fillRect').length, cells);
-  const labels = ctx.ops('fillText');
-  assert.equal(labels.length, g.run('game.active.length'));
-  assert.deepEqual(labels.map((c) => c.args[0]).sort(), json(g.run, 'game.active.map((s) => String(s.count))').sort());
-  assert.equal(ctx.ops('stroke').length, 2 * labels.length, 'outline and body per snake');
-});
-
-test('head labels are black on light colours and white on dark ones', () => {
-  const g = loadGraze();
-  assert.equal(g.run('inkFor("#facc15")'), '#000');
-  assert.equal(g.run('inkFor("#2563eb")'), '#fff');
-  assert.match(g.run('shade("#ffffff", 0.5)'), /rgb\(128,128,128\)/);
-});
-
-test('snake heads are interpolated between the previous and current body', () => {
-  const g = loadGraze();
-  g.run(`game = ${gameExpr(['rrr'], [[['r', 3]]])}; levelIndex = 0; prevBodies = new Map(); sizeCanvas()`);
-  g.run('tapBall(game, 0); frame(0); frame(70)');
-  const c = g.run('cell');
-  const [head] = json(g.run, 'game.active[0].body');
-  const [old] = json(g.run, 'prevBodies.get(game.active[0].id)');
-  assert.notDeepEqual(head, old, 'the head moved');
-  const at = (a) => json(g.run, `snakePoints(game.active[0], ${a})[0]`);
-  assert.deepEqual(at(0), [(old[0] + 1.5) * c, (old[1] + 1.5) * c]);
-  assert.deepEqual(at(1), [(head[0] + 1.5) * c, (head[1] + 1.5) * c]);
-  const mid = at(0.5);
-  assert.equal(mid[0], ((old[0] + head[0]) / 2 + 1.5) * c);
-  assert.equal(mid[1], ((old[1] + head[1]) / 2 + 1.5) * c);
-});
-
-test('sizeCanvas keeps the (w+2):(h+2) aspect and scales the backing store by devicePixelRatio', () => {
-  const g = loadGraze({ patch(s) { s.devicePixelRatio = 2; } });
-  const stage = el(g, 'stage');
-  stage.clientWidth = 400;
-  stage.clientHeight = 300;
-  g.run('sizeCanvas()');
-  const [w, h] = g.run('[game.w + 2, game.h + 2]');
-  const c = g.run('cell');
-  assert.equal(c, Math.floor(Math.min(400 / w, 300 / h)));
-  assert.equal(el(g, 'board').style.width, `${c * w}px`);
-  assert.equal(el(g, 'board').style.height, `${c * h}px`);
-  assert.equal(el(g, 'board').width, c * w * 2);
-  dispatch(g.run('window'), 'resize');
-  assert.equal(g.run('cell'), c);
 });

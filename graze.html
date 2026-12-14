@@ -24,6 +24,7 @@
         .bar h1 { margin: 0; font-size: 16px; }
         .bar .meta { color: var(--fg-2); font-size: 13px; flex: 1; white-space: nowrap; }
         .bar .btn { --btn-h: 32px; }
+        .bar .btn.on { border-color: var(--accent); color: var(--accent-text); }
         #stage { flex: 1 1 0; min-height: 120px; display: flex; align-items: center; justify-content: center; }
         #board { display: block; }
         #pegs { display: flex; justify-content: center; gap: var(--space-3); padding: var(--space-3) 0; }
@@ -55,6 +56,7 @@
         <header class="bar">
             <h1>Graze</h1>
             <span class="meta"><span id="level"></span> &middot; <span id="active">0/5</span></span>
+            <button class="btn" type="button" id="fast" aria-pressed="false" onclick="toggleFast()">2&times;</button>
             <button class="btn" type="button" onclick="openDialog('levels')">Levels</button>
             <button class="btn" type="button" onclick="openDialog('help')">Help</button>
             <button class="btn" type="button" onclick="restartLevel()">Restart</button>
@@ -68,8 +70,8 @@
 // ===== MODEL =====
 // Pure game logic: pictures, level generation, tick simulation. No DOM access.
 
-const RULES = { pegs: 5, activeCap: 5, tickMs: 70 };
-const SNAKE_LEN = 4; // body cells drawn per snake; cosmetic
+const RULES = { pegs: 5, activeCap: 5, tickMs: 40 };
+const SNAKE_MAX = 14; // body cells a snake keeps; the view draws fewer as its count falls
 
 // letter -> hex; '.' is transparent. All read on a #09090b background.
 const PALETTE = {
@@ -337,21 +339,80 @@ function hashString(str) {
 }
 
 // Peel the picture from the outside in: each step is the full flood region of one
-// seeded-random colour that currently has a non-empty region.
+// seeded-random colour that currently has a non-empty region. Same result as running
+// `flood` for every colour on every step, but one BFS per step: it walks the passable
+// space E (ring + empty cells reachable from it) and collects each colour's frontier
+// (its cells touching E). A colour's region then grows from its frontier through its
+// own cells and through empty cells outside E (transparent pockets that colour encloses).
 function peelOrder(board, rng) {
-  const cells = Array.from(board.cells);
-  const work = { w: board.w, h: board.h, cells };
+  const { w, h } = board;
+  const pw = w + 2;
+  const size = pw * (h + 2);
+  const grid = new Int8Array(size).fill(-1); // padded: the ring is empty
+  let left = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const c = board.cells[y * w + x];
+      grid[(y + 1) * pw + x + 1] = c;
+      if (c !== -1) left++;
+    }
+  }
   const nColours = board.colours.length;
+  const inE = new Int32Array(size);
+  const inFront = new Int32Array(size);
+  const inRegion = new Int32Array(size);
+  const queue = new Int32Array(size);
+  const offs = [-pw, 1, pw, -1];
+  let stamp = 0;
+  let regionStamp = 0;
   const steps = [];
-  let left = cells.filter((c) => c !== -1).length;
   while (left > 0) {
+    stamp++;
+    const frontiers = Array.from({ length: nColours }, () => []);
+    let tail = 0;
+    inE[0] = stamp;
+    queue[tail++] = 0;
+    for (let head = 0; head < tail; head++) {
+      const k = queue[head];
+      const kx = k % pw;
+      const ky = (k - kx) / pw;
+      for (let d = 0; d < 4; d++) {
+        if (d === 0 ? ky === 0 : d === 1 ? kx === pw - 1 : d === 2 ? ky === h + 1 : kx === 0) continue;
+        const n = k + offs[d];
+        const c = grid[n];
+        if (c === -1) {
+          if (inE[n] !== stamp) { inE[n] = stamp; queue[tail++] = n; }
+        } else if (inFront[n] !== stamp) {
+          inFront[n] = stamp;
+          frontiers[c].push(n);
+        }
+      }
+    }
     const options = [];
     for (let c = 0; c < nColours; c++) {
-      const region = flood(work, c);
-      if (region.length) options.push({ colour: c, cells: region });
+      if (!frontiers[c].length) continue;
+      regionStamp++;
+      const region = [];
+      const stack = frontiers[c];
+      for (const k of stack) inRegion[k] = regionStamp;
+      for (let i = 0; i < stack.length; i++) {
+        const k = stack[i];
+        if (grid[k] === c) region.push((Math.floor(k / pw) - 1) * w + (k % pw) - 1);
+        const kx = k % pw;
+        const ky = (k - kx) / pw;
+        for (let d = 0; d < 4; d++) {
+          if (d === 0 ? ky === 0 : d === 1 ? kx === pw - 1 : d === 2 ? ky === h + 1 : kx === 0) continue;
+          const n = k + offs[d];
+          const g = grid[n];
+          if ((g !== c && (g !== -1 || inE[n] === stamp)) || inRegion[n] === regionStamp) continue;
+          inRegion[n] = regionStamp;
+          stack.push(n);
+        }
+      }
+      options.push({ colour: c, cells: region.sort((a, b) => a - b) });
     }
     const pick = options[Math.floor(rng() * options.length)];
-    for (const i of pick.cells) cells[i] = -1;
+    for (const i of pick.cells) grid[(Math.floor(i / w) + 1) * pw + (i % w) + 1] = -1;
     left -= pick.cells.length;
     steps.push(pick);
   }
@@ -404,6 +465,7 @@ function newGame(level) {
     lostReason: null,
     tickCount: 0,
     nextSnakeId: 0,
+    eaten: 0, // cells eaten so far; the view redraws its cell layer when this changes
   };
 }
 
@@ -442,33 +504,49 @@ function tapPeg(game, i) {
 
 // Rule: BFS from the head over ring + empty cells; target = nearest own-colour cell
 // touching that region. Returns the path of cells to step through (last is the target).
+// Cells are keyed over the padded (w+2)x(h+2) grid. The buffers are reused between calls;
+// `seenAt` holds the call's generation for each visited key, so nothing needs clearing.
+let bfsParent = new Int32Array(0);
+let bfsSeen = new Int32Array(0);
+let bfsQueue = new Int32Array(0);
+let bfsGen = 0;
+const BFS_DX = [0, 1, 0, -1]; // the order of `neighbours`
+const BFS_DY = [-1, 0, 1, 0];
+
 function findTarget(game, snake) {
-  const [hx, hy] = snake.body[0];
-  const key = (x, y) => (y + 1) * (game.w + 2) + (x + 1);
-  const parent = new Map([[key(hx, hy), null]]);
-  const queue = [[hx, hy]];
-  const pathTo = (x, y) => {
-    const path = [];
-    let k = key(x, y);
-    let cur = [x, y];
-    while (parent.get(k)) {
-      path.unshift(cur);
-      cur = parent.get(k);
-      k = key(cur[0], cur[1]);
-    }
-    return path;
-  };
-  for (let i = 0; i < queue.length; i++) {
-    const [x, y] = queue[i];
-    for (const [nx, ny] of neighbours(x, y)) {
+  const { w, h } = game;
+  const pw = w + 2;
+  const size = pw * (h + 2);
+  if (bfsParent.length < size) {
+    bfsParent = new Int32Array(size);
+    bfsSeen = new Int32Array(size);
+    bfsQueue = new Int32Array(size);
+    bfsGen = 0;
+  }
+  const gen = ++bfsGen;
+  const start = (snake.body[0][1] + 1) * pw + snake.body[0][0] + 1;
+  bfsSeen[start] = gen;
+  bfsQueue[0] = start;
+  let tail = 1;
+  for (let head = 0; head < tail; head++) {
+    const k = bfsQueue[head];
+    const x = (k % pw) - 1;
+    const y = Math.floor(k / pw) - 1;
+    for (let d = 0; d < 4; d++) {
+      const nx = x + BFS_DX[d];
+      const ny = y + BFS_DY[d];
       if (!inRing(game, nx, ny)) continue;
-      if (inGrid(game, nx, ny) && game.cells[ny * game.w + nx] === snake.colour) {
-        parent.set(key(nx, ny), [x, y]);
-        return { path: pathTo(nx, ny) };
+      const nk = (ny + 1) * pw + nx + 1;
+      const cell = inGrid(game, nx, ny) ? game.cells[ny * w + nx] : -1;
+      if (cell === snake.colour) {
+        const path = [[nx, ny]];
+        for (let at = k; at !== start; at = bfsParent[at]) path.push([(at % pw) - 1, Math.floor(at / pw) - 1]);
+        return { path: path.reverse() };
       }
-      if (!isPassable(game, nx, ny) || parent.has(key(nx, ny))) continue;
-      parent.set(key(nx, ny), [x, y]);
-      queue.push([nx, ny]);
+      if (cell !== -1 || bfsSeen[nk] === gen) continue;
+      bfsSeen[nk] = gen;
+      bfsParent[nk] = k;
+      bfsQueue[tail++] = nk;
     }
   }
   return null;
@@ -495,11 +573,12 @@ function remainingCells(game) {
 function stepSnake(game, snake, target) {
   const next = target.path[0];
   snake.body.unshift(next);
-  if (snake.body.length > SNAKE_LEN) snake.body.length = SNAKE_LEN;
+  if (snake.body.length > SNAKE_MAX) snake.body.length = SNAKE_MAX;
   const idx = next[1] * game.w + next[0];
   // Ring cells are not in the grid: without the guard x=-1 or x=w wraps to the far edge.
   if (inGrid(game, next[0], next[1]) && game.cells[idx] === snake.colour) {
     game.cells[idx] = -1;
+    game.eaten++;
     snake.count--;
   }
   if (snake.count <= 0) game.active.splice(game.active.indexOf(snake), 1);
@@ -533,13 +612,14 @@ const RECOVERY_KEY = 'graze_v1_recovery';
 let canonicalBad = false;
 let recoveryBad = false;
 let writeFailed = false;
-let progress = { cleared: [], current: null };
+let progress = { cleared: [], current: null, fast: false };
 
 function parseProgress(b) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
   if (!Array.isArray(b.cleared) || !b.cleared.every((id) => typeof id === 'string')) return null;
   if (b.current !== null && typeof b.current !== 'string') return null;
-  return { cleared: b.cleared.slice(), current: b.current };
+  // fast is a preference added after v1: missing or not a boolean reads as off, never as corrupt.
+  return { cleared: b.cleared.slice(), current: b.current, fast: b.fast === true };
 }
 
 // { status: 'absent' | 'corrupt' | 'ok', value } for one key.
@@ -555,18 +635,18 @@ function readKey(key, parse) {
 
 function loadProgress() {
   const stored = readKey(STORE_KEY, parseProgress);
-  if (stored.status !== 'corrupt') return stored.value || { cleared: [], current: null };
+  if (stored.status !== 'corrupt') return stored.value || { cleared: [], current: null, fast: false };
   const recovered = readKey(RECOVERY_KEY, parseProgress);
   canonicalBad = true;
   if (recovered.status === 'corrupt') {
     recoveryBad = true;
     alert(`Saved Graze progress "${STORE_KEY}" and "${RECOVERY_KEY}" could not be read - both look corrupted.\n\n` +
           'Both copies are left untouched. This session keeps its progress in memory only.');
-    return { cleared: [], current: null };
+    return { cleared: [], current: null, fast: false };
   }
   alert(`Saved Graze progress "${STORE_KEY}" could not be read - it looks corrupted.\n\n` +
         `The original is left untouched so it can be recovered. New progress is saved separately under "${RECOVERY_KEY}".`);
-  return recovered.value || { cleared: [], current: null };
+  return recovered.value || { cleared: [], current: null, fast: false };
 }
 
 function reportWriteFailure(err) {
@@ -586,7 +666,7 @@ function saveProgress() {
     }
   }
   try {
-    localStorage.setItem(target, JSON.stringify({ cleared: progress.cleared, current: progress.current }));
+    localStorage.setItem(target, JSON.stringify({ cleared: progress.cleared, current: progress.current, fast: progress.fast }));
   } catch (err) {
     reportWriteFailure(err);
   }
@@ -603,7 +683,7 @@ function resetProgress() {
   } catch (err) {
     reportWriteFailure(err);
   }
-  progress = { cleared: [], current: null };
+  progress = { cleared: [], current: null, fast: progress.fast }; // speed is a preference, not progress
   startLevel(0);
 }
 
@@ -629,13 +709,14 @@ const els = {
   active: document.getElementById('active'),
   level: document.getElementById('level'),
   dialog: document.getElementById('dialog'),
+  fast: document.getElementById('fast'),
 };
 const LANE_SHOWN = 4; // balls drawn per lane; the rest are a "+n" count
 const MAX_TICKS_PER_FRAME = 5;
 const EMPTY_DOT = '#1f1f24';
 
 let levelIndex = 0;
-let cell = 0;                 // css px per grid cell, including the ring
+let cell = 0;                 // css px per grid cell (fractional), including the ring
 let dpr = 1;
 let prevBodies = new Map();   // snake id -> body before the latest tick, for interpolation
 let acc = 0;
@@ -643,6 +724,9 @@ let lastFrame = null;
 let reported = null;          // the game whose end has been shown
 let dialogName = null;
 let controlsSig = '';
+let layer = null;             // offscreen canvas holding the cells; the board blits it each frame
+let layerGame = null;         // the game and eaten count the layer shows
+let layerEaten = -1;
 
 function hexRgb(hex) {
   const n = parseInt(hex.slice(1), 16);
@@ -659,28 +743,43 @@ function shade(hex, f) {
 function sizeCanvas() {
   const cw = Number(els.stage.clientWidth) || 320;
   const ch = Number(els.stage.clientHeight) || 320;
-  cell = Math.max(4, Math.floor(Math.min(cw / (game.w + 2), ch / (game.h + 2))));
+  cell = Math.min(cw / (game.w + 2), ch / (game.h + 2));
   dpr = window.devicePixelRatio || 1;
-  els.board.style.width = `${cell * (game.w + 2)}px`;
-  els.board.style.height = `${cell * (game.h + 2)}px`;
-  els.board.width = Math.round(cell * (game.w + 2) * dpr);
-  els.board.height = Math.round(cell * (game.h + 2) * dpr);
+  const wide = cell * (game.w + 2);
+  const high = cell * (game.h + 2);
+  els.board.style.width = `${wide}px`;
+  els.board.style.height = `${high}px`;
+  els.board.width = Math.round(wide * dpr);
+  els.board.height = Math.round(high * dpr);
+  if (!layer) layer = document.createElement('canvas');
+  layer.width = els.board.width;
+  layer.height = els.board.height;
+  layerEaten = -1; // a resize clears the layer
+}
+
+// The first points of the body that are drawn: a snake shortens as its count runs down.
+function visibleBody(snake) {
+  return snake.body.slice(0, clamp(snake.count + 2, 3, SNAKE_MAX));
 }
 
 function snakePoints(snake, alpha) {
   const prev = prevBodies.get(snake.id);
-  return snake.body.map((c, i) => {
+  return visibleBody(snake).map((c, i) => {
     const old = prev ? prev[i] || prev[prev.length - 1] : c;
     return [(old[0] + (c[0] - old[0]) * alpha + 1.5) * cell, (old[1] + (c[1] - old[1]) * alpha + 1.5) * cell];
   });
 }
 
-function renderBoard(alpha) {
-  const ctx = els.board.getContext('2d');
+// Redraw the cell layer: empty cells and the ring as small dots so the route is visible,
+// then every uneaten cell. Edges snap to device pixels so same-colour cells have no seams;
+// the 1-device-pixel gap between cells is dropped when they are under ~6 css px.
+function drawLayer() {
+  const ctx = layer.getContext('2d');
   const colours = game.level.colours;
+  const gap = cell < 6 ? 0 : 1 / dpr;
+  const edge = (i) => Math.round(i * cell * dpr) / dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cell * (game.w + 2), cell * (game.h + 2));
-  // Empty cells and the ring, as small dots so the route is visible.
   const dot = Math.max(2, cell * 0.16);
   ctx.fillStyle = EMPTY_DOT;
   ctx.beginPath();
@@ -696,14 +795,30 @@ function renderBoard(alpha) {
       const c = game.cells[y * game.w + x];
       if (c === -1) continue;
       ctx.fillStyle = colours[c];
-      ctx.fillRect((x + 1) * cell + 0.5, (y + 1) * cell + 0.5, cell - 1, cell - 1);
+      const left = edge(x + 1);
+      const top = edge(y + 1);
+      ctx.fillRect(left, top, edge(x + 2) - left - gap, edge(y + 2) - top - gap);
     }
   }
+  layerGame = game;
+  layerEaten = game.eaten;
+}
+
+function renderBoard(alpha) {
+  if (layerGame !== game || layerEaten !== game.eaten) drawLayer();
+  const ctx = els.board.getContext('2d');
+  const colours = game.level.colours;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, els.board.width, els.board.height);
+  ctx.drawImage(layer, 0, 0);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `bold ${Math.round(cell * 0.5)}px monospace`;
+  const bodyWidth = Math.max(6, cell * 0.62);
+  const headR = Math.max(9, cell * 0.36);
+  ctx.font = `bold ${Math.max(11, Math.round(cell * 0.5))}px monospace`;
   for (const snake of game.active) {
     const colour = colours[snake.colour];
     const pts = snakePoints(snake, alpha);
@@ -711,13 +826,13 @@ function renderBoard(alpha) {
     ctx.moveTo(pts[0][0], pts[0][1]);
     for (const p of pts) ctx.lineTo(p[0], p[1]);
     ctx.strokeStyle = shade(colour, 0.45);
-    ctx.lineWidth = cell * 0.62 + 3;
+    ctx.lineWidth = bodyWidth + 3;
     ctx.stroke();
     ctx.strokeStyle = colour;
-    ctx.lineWidth = cell * 0.62;
+    ctx.lineWidth = bodyWidth;
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(pts[0][0], pts[0][1], cell * 0.36, 0, Math.PI * 2);
+    ctx.arc(pts[0][0], pts[0][1], headR, 0, Math.PI * 2);
     ctx.fillStyle = colour;
     ctx.fill();
     ctx.fillStyle = inkFor(colour);
@@ -831,6 +946,22 @@ function chooseLevel(index) {
 
 function restartLevel() { startLevel(levelIndex); }
 
+// ms per tick: RULES.tickMs, halved by the 2x toggle. RULES itself is never changed.
+function tickInterval() {
+  return progress.fast ? RULES.tickMs / 2 : RULES.tickMs;
+}
+
+function renderFast() {
+  els.fast.classList.toggle('on', progress.fast);
+  els.fast.setAttribute('aria-pressed', String(progress.fast));
+}
+
+function toggleFast() {
+  progress.fast = !progress.fast;
+  saveProgress();
+  renderFast();
+}
+
 function nextLevel() { startLevel((levelIndex + 1) % LEVELS.length); }
 
 function recordWin() {
@@ -842,18 +973,19 @@ function recordWin() {
 function frame(now) {
   requestAnimationFrame(frame);
   if (lastFrame === null) lastFrame = now;
-  acc += Math.min(now - lastFrame, RULES.tickMs * MAX_TICKS_PER_FRAME);
+  const step = tickInterval();
+  acc += Math.min(now - lastFrame, step * MAX_TICKS_PER_FRAME);
   lastFrame = now;
   let ran = 0;
-  while (acc >= RULES.tickMs && ran < MAX_TICKS_PER_FRAME && game.status === 'playing') {
+  while (acc >= step && ran < MAX_TICKS_PER_FRAME && game.status === 'playing') {
     prevBodies = new Map(game.active.map((s) => [s.id, s.body.slice()]));
     tick(game);
-    acc -= RULES.tickMs;
+    acc -= step;
     ran++;
   }
   if (game.status !== 'playing') acc = 0;
-  acc = Math.min(acc, RULES.tickMs - 1);
-  renderBoard(acc / RULES.tickMs);
+  acc = Math.min(acc, step - 1);
+  renderBoard(acc / step);
   renderControls();
   if (game.status !== 'playing' && reported !== game) {
     reported = game;
@@ -864,6 +996,7 @@ function frame(now) {
 
 // ===== boot =====
 progress = loadProgress();
+renderFast();
 window.addEventListener('resize', () => { sizeCanvas(); renderBoard(0); });
 document.addEventListener('keydown', onKey);
 startLevel(startIndex());

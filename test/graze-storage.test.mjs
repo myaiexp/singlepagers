@@ -5,16 +5,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadGraze } from './graze-fixtures.mjs';
 
+// Ids come from the shipped levels, so replacing the pictures never strands a fixture.
+const [ID_A, ID_B] = loadGraze().run('LEVELS.map((l) => l.id)');
+
 const store = (g, key) => g.sandbox.localStorage.getItem(key);
 const win = (g) => { g.run('game.cells.fill(-1)'); g.run('frame(0); frame(70)'); };
-const good = (over = {}) => JSON.stringify({ cleared: ['cat'], current: 'cat', ...over });
+const good = (over = {}) => JSON.stringify({ cleared: [ID_A], current: ID_A, ...over });
 
 test('a fresh page writes nothing; a win writes cleared and the next level', () => {
   const g = loadGraze();
   assert.equal(store(g, 'graze_v1'), null);
   win(g);
   const saved = JSON.parse(store(g, 'graze_v1'));
-  assert.deepEqual(saved, { cleared: [g.run('LEVELS[0].id')], current: g.run('LEVELS[1].id') });
+  assert.deepEqual(saved, { cleared: [ID_A], current: ID_B, fast: false });
   assert.equal(store(g, 'graze_v1_recovery'), null);
   assert.equal(g.alerts.length, 0);
 });
@@ -29,8 +32,8 @@ test('a win does not record the same level twice', () => {
 
 test('saved progress is read on load', () => {
   const g = loadGraze({ seed: { graze_v1: good() } });
-  assert.deepEqual(g.run('progress.cleared'), ['cat']);
-  assert.equal(g.run('game.level.id'), 'cat');
+  assert.deepEqual(g.run('progress.cleared'), [ID_A]);
+  assert.equal(g.run('game.level.id'), ID_A);
 });
 
 for (const [name, raw] of [
@@ -38,7 +41,7 @@ for (const [name, raw] of [
   ['not an object', '42'],
   ['an array', '[]'],
   ['null', 'null'],
-  ['cleared not an array', JSON.stringify({ cleared: 'cat', current: null })],
+  ['cleared not an array', JSON.stringify({ cleared: ID_A, current: null })],
   ['cleared with a non-string', JSON.stringify({ cleared: [1], current: null })],
   ['current of the wrong type', JSON.stringify({ cleared: [], current: 7 })],
   ['current missing', JSON.stringify({ cleared: [] })],
@@ -133,4 +136,37 @@ test('reset without confirm changes nothing', () => {
   g.run('resetProgress()');
   assert.equal(store(g, 'graze_v1'), good());
   assert.equal(g.run('levelIndex'), 1);
+});
+
+test('fast: a missing or non-boolean value reads as off without marking the blob corrupt', () => {
+  for (const fast of [undefined, 'yes', 1, null]) {
+    const raw = JSON.stringify({ cleared: [ID_A], current: ID_A, fast });
+    const g = loadGraze({ seed: { graze_v1: raw } });
+    assert.equal(g.alerts.length, 0);
+    assert.equal(g.run('progress.fast'), false);
+    assert.equal(g.run('canonicalBad'), false);
+    win(g);
+    assert.equal(JSON.parse(store(g, 'graze_v1')).fast, false, 'repaired on the next write');
+    assert.equal(store(g, 'graze_v1_recovery'), null);
+  }
+});
+
+test('fast: true is read, kept across a win, and the toggle saves at once', () => {
+  const g = loadGraze({ seed: { graze_v1: good({ fast: true }) } });
+  assert.equal(g.run('progress.fast'), true);
+  assert.equal(g.run('tickInterval()'), g.run('RULES.tickMs / 2'));
+  g.run('toggleFast()');
+  assert.deepEqual(JSON.parse(store(g, 'graze_v1')), { cleared: [ID_A], current: ID_A, fast: false });
+  g.run('toggleFast()');
+  assert.equal(JSON.parse(store(g, 'graze_v1')).fast, true);
+  win(g);
+  assert.equal(JSON.parse(store(g, 'graze_v1')).fast, true);
+});
+
+test('reset progress keeps the speed preference', () => {
+  const g = loadGraze({ seed: { graze_v1: good({ fast: true }) } });
+  g.sandbox.confirm = () => true;
+  g.run('resetProgress()');
+  assert.equal(g.run('progress.fast'), true);
+  assert.equal(store(g, 'graze_v1'), null);
 });
