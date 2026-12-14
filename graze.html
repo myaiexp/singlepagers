@@ -20,10 +20,13 @@
         html, body { margin: 0; background: var(--bg); }
         body { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
         #app { display: flex; flex-direction: column; height: 100dvh; max-width: 640px; margin: 0 auto; padding: 0 var(--space-3); box-sizing: border-box; }
-        .bar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) 0; flex-wrap: wrap; }
-        .bar h1 { margin: 0; font-size: 16px; }
-        .bar .meta { color: var(--fg-2); font-size: 13px; flex: 1; white-space: nowrap; }
+        .bar { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) 0; }
+        .bar h1 { margin: 0; font-size: 16px; flex: 1; }
+        .hud { display: flex; align-items: baseline; gap: var(--space-3); padding-top: var(--space-2); font-size: 13px; }
+        .hud #level { flex: 1; min-width: 0; color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .hud .count { color: var(--fg-1); font-weight: 700; font-size: 15px; font-variant-numeric: tabular-nums; }
         .bar .btn { --btn-h: 32px; }
+        .bar .btn.on { border-color: var(--accent); color: var(--accent-text); }
         #stage { flex: 1 1 0; min-height: 120px; display: flex; align-items: center; justify-content: center; }
         #board { display: block; }
         #pegs { display: flex; justify-content: center; gap: var(--space-3); padding: var(--space-3) 0; }
@@ -54,12 +57,13 @@
     <div id="app">
         <header class="bar">
             <h1>Graze</h1>
-            <span class="meta"><span id="level"></span> &middot; <span id="active">0/5</span></span>
+            <button class="btn" type="button" id="fast" aria-pressed="false" onclick="toggleFast()">2&times;</button>
             <button class="btn" type="button" onclick="openDialog('levels')">Levels</button>
             <button class="btn" type="button" onclick="openDialog('help')">Help</button>
             <button class="btn" type="button" onclick="restartLevel()">Restart</button>
         </header>
         <div id="stage"><canvas id="board"></canvas></div>
+        <div class="hud"><span id="level"></span><span class="count" title="Snakes on the board"><span id="active">0/5</span> on board</span></div>
         <div id="pegs"></div>
         <div id="tray"></div>
     </div>
@@ -68,10 +72,11 @@
 // ===== MODEL =====
 // Pure game logic: pictures, level generation, tick simulation. No DOM access.
 
-const RULES = { pegs: 5, activeCap: 5, tickMs: 70 };
-const SNAKE_LEN = 4; // body cells drawn per snake; cosmetic
+const RULES = { pegs: 5, activeCap: 5, tickMs: 40 };
+const SNAKE_MAX = 14; // body cells a snake keeps; the view draws fewer as its count falls
 
 // letter -> hex; '.' is transparent. All read on a #09090b background.
+// Lowercase letters are the main hues; uppercase letters are lighter/darker shades.
 const PALETTE = {
   r: '#ef4444', // red
   o: '#f97316', // orange
@@ -88,167 +93,514 @@ const PALETTE = {
   m: '#a855f7', // purple
   s: '#d6b98c', // sand
   e: '#9ca3af', // silver
+  R: '#991b1b', // dark red
+  O: '#fdba74', // peach
+  Y: '#fef08a', // pale yellow
+  G: '#86efac', // light green
+  D: '#14532d', // forest
+  B: '#bfdbfe', // pale blue
+  N: '#1e3a8a', // navy
+  C: '#0e7490', // dark teal
+  P: '#be185d', // magenta
+  K: '#78350f', // dark brown
+  M: '#d8b4fe', // lavender
+  V: '#5b21b6', // deep violet
+  X: '#18181b', // near black
 };
 
-const PICTURES = [
-  { id: 'heart', name: 'Heart', rows: [
-    '.rrr.rrr.',
-    'rrwrrrrrr',
-    'rwrrrrrrr',
-    'rrrrrrrrr',
-    '.rrrrrrr.',
-    '..rrrrr..',
-    '...rrr...',
-    '....r....',
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+// ===== scene rasteriser =====
+// A scene is { id, name, aspect, shapes }; see docs/graze.md. Design space: x runs
+// 0..100 across the width, y 0..100*aspect down. Cells sample their centre.
+const ART = { width: 44 };
+
+function shapeInside(sh) {
+  const a = ((sh.rot || 0) * Math.PI) / 180;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  const local = (px, py, cx, cy) => [(px - cx) * cos + (py - cy) * sin, -(px - cx) * sin + (py - cy) * cos];
+  if (sh.rect) {
+    const [x, y, w, h] = sh.rect;
+    return (px, py) => {
+      const [u, v] = local(px, py, x + w / 2, y + h / 2);
+      return Math.abs(u) <= w / 2 && Math.abs(v) <= h / 2;
+    };
+  }
+  if (sh.circle) {
+    const [cx, cy, r] = sh.circle;
+    return (px, py) => (px - cx) ** 2 + (py - cy) ** 2 <= r * r;
+  }
+  if (sh.ellipse) {
+    const [cx, cy, rx, ry] = sh.ellipse;
+    return (px, py) => {
+      const [u, v] = local(px, py, cx, cy);
+      return (u / rx) ** 2 + (v / ry) ** 2 <= 1;
+    };
+  }
+  if (sh.poly) {
+    const pts = sh.poly;
+    return (px, py) => {
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const [xi, yi] = pts[i];
+        const [xj, yj] = pts[j];
+        if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
+      }
+      return inside;
+    };
+  }
+  if (sh.line) {
+    const pts = sh.line;
+    const half = sh.width / 2;
+    return (px, py) => {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [x1, y1] = pts[i];
+        const [x2, y2] = pts[i + 1];
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const len2 = dx * dx + dy * dy;
+        const t = len2 ? clamp(((px - x1) * dx + (py - y1) * dy) / len2, 0, 1) : 0;
+        if ((px - x1 - t * dx) ** 2 + (py - y1 - t * dy) ** 2 <= half * half) return true;
+      }
+      return false;
+    };
+  }
+  return null; // the whole picture
+}
+
+// Design-space box [x0, y0, x1, y1] that holds every point of the shape, so the
+// rasteriser only tests nearby cells. A rotated rect or ellipse uses its
+// circumscribed circle.
+function shapeBounds(sh) {
+  if (sh.rect) {
+    const [x, y, w, h] = sh.rect;
+    if (!sh.rot) return [x, y, x + w, y + h];
+    const r = Math.hypot(w, h) / 2;
+    return [x + w / 2 - r, y + h / 2 - r, x + w / 2 + r, y + h / 2 + r];
+  }
+  if (sh.circle) {
+    const [cx, cy, r] = sh.circle;
+    return [cx - r, cy - r, cx + r, cy + r];
+  }
+  if (sh.ellipse) {
+    const [cx, cy, rx, ry] = sh.ellipse;
+    const [ex, ey] = sh.rot ? [Math.max(rx, ry), Math.max(rx, ry)] : [rx, ry];
+    return [cx - ex, cy - ey, cx + ex, cy + ey];
+  }
+  const pts = sh.poly || sh.line;
+  const pad = sh.line ? sh.width / 2 : 0;
+  const xs = pts.map((q) => q[0]);
+  const ys = pts.map((q) => q[1]);
+  return [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad];
+}
+
+function rasterize(scene, width) {
+  const W = width;
+  const H = Math.round(W * scene.aspect);
+  const s = 100 / W;
+  const grid = Array.from({ length: H }, () => Array(W).fill('.'));
+  const letter = (ch) => {
+    if (ch !== '.' && !Object.prototype.hasOwnProperty.call(PALETTE, ch)) throw new Error(`scene ${scene.id}: unknown colour letter '${ch}'`);
+    return ch;
+  };
+  for (const sh of scene.shapes) {
+    if (sh.fill === undefined && sh.stroke === undefined) throw new Error(`scene ${scene.id}: a shape needs a fill or a stroke`);
+    const fill = sh.fill === undefined ? null : letter(sh.fill);
+    const stroke = sh.stroke === undefined ? null : letter(sh.stroke);
+    const inside = shapeInside(sh);
+    if (!inside) {
+      if (fill !== null) for (const row of grid) row.fill(fill);
+      continue;
+    }
+    const at = (x, y) => inside((x + 0.5) * s, (y + 0.5) * s);
+    const hits = [];
+    // A cell centre (x + 0.5) * s inside the box needs x in [x0 / s - 0.5, x1 / s - 0.5].
+    const [bx0, by0, bx1, by1] = shapeBounds(sh);
+    const xLo = Math.max(0, Math.floor(bx0 / s - 0.5));
+    const xHi = Math.min(W - 1, Math.ceil(bx1 / s - 0.5));
+    const yLo = Math.max(0, Math.floor(by0 / s - 0.5));
+    const yHi = Math.min(H - 1, Math.ceil(by1 / s - 0.5));
+    for (let y = yLo; y <= yHi; y++) {
+      for (let x = xLo; x <= xHi; x++) {
+        if (!at(x, y)) continue;
+        const edge = stroke !== null && neighbours(x, y).some(([nx, ny]) => !inside((nx + 0.5) * s, (ny + 0.5) * s));
+        hits.push([x, y, edge]);
+      }
+    }
+    for (const [x, y, edge] of hits) grid[y][x] = edge ? stroke : fill !== null ? fill : grid[y][x];
+  }
+  return grid.map((row) => row.join(''));
+}
+
+// ===== scenes =====
+// Authoring helpers: points on an arc, and petals spread round a centre.
+const arcPts = (cx, cy, rx, ry, a0, a1, n) => Array.from({ length: n + 1 }, (_, i) => {
+  const a = ((a0 + ((a1 - a0) * i) / n) * Math.PI) / 180;
+  return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)];
+});
+const petals = (cx, cy, d, n, rx, ry, fill, stroke, a0 = 0) => Array.from({ length: n }, (_, i) => {
+  const a = a0 + (360 * i) / n;
+  const t = (a * Math.PI) / 180;
+  return { ellipse: [cx + d * Math.cos(t), cy + d * Math.sin(t), rx, ry], rot: a, fill, stroke };
+});
+
+// A smooth body polygon along a centre line: pts are [x, y, width]; the first end is rounded.
+const tube = (pts) => {
+  const L = [];
+  const R = [];
+  pts.forEach(([x, y, w], i) => {
+    const a = pts[Math.max(i - 1, 0)];
+    const b = pts[Math.min(i + 1, pts.length - 1)];
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const nx = (b[1] - a[1]) / d;
+    const ny = -(b[0] - a[0]) / d;
+    R.push([x + (nx * w) / 2, y + (ny * w) / 2]);
+    L.push([x - (nx * w) / 2, y - (ny * w) / 2]);
+  });
+  const [x0, y0, w0] = pts[0];
+  const d0 = Math.hypot(pts[1][0] - x0, pts[1][1] - y0) || 1;
+  const nx = (pts[1][1] - y0) / d0;
+  const ny = -(pts[1][0] - x0) / d0;
+  const cap = [];
+  for (let t = 1; t < 8; t++) {
+    const f = (t / 8) * Math.PI;
+    cap.push([x0 + (w0 / 2) * (nx * Math.cos(f) - ((pts[1][0] - x0) / d0) * Math.sin(f)), y0 + (w0 / 2) * (ny * Math.cos(f) - ((pts[1][1] - y0) / d0) * Math.sin(f))]);
+  }
+  return [...L, ...R.reverse(), ...cap];
+};
+
+const SCENES = [
+  { id: 'sunset', name: 'Sunset lake', aspect: 1.0, shapes: [
+    { fill: 'V' },
+    { rect: [-5, 14, 110, 14], fill: 'm' },
+    { rect: [-5, 28, 110, 12], fill: 'p' },
+    { rect: [-5, 40, 110, 11], fill: 'o' },
+    { rect: [-5, 51, 110, 12], fill: 'Y' },
+    { circle: [50, 62, 21], fill: 'y' },
+    { poly: [[-10, 66], [-10, 48], [6, 42], [16, 52], [27, 46], [38, 66]], fill: 'N', stroke: 'X' },
+    { poly: [[62, 66], [72, 50], [82, 56], [92, 42], [110, 50], [110, 66]], fill: 'N', stroke: 'X' },
+    { rect: [-5, 62, 110, 45], fill: 'n' },
+    { rect: [-5, 82, 110, 25], fill: 'N' },
+    { line: [[34, 66], [66, 66]], width: 3.4, fill: 'y' },
+    { line: [[38, 72], [62, 72]], width: 3.4, fill: 'o' },
+    { line: [[42, 78], [58, 78]], width: 3.4, fill: 'p' },
+    { line: [[45, 84], [55, 84]], width: 3.4, fill: 'm' },
+    { poly: [[-10, 110], [-10, 86], [12, 90], [30, 98], [46, 110]], fill: 'X' },
+    { poly: [[-4, 92], [8, 58], [20, 92]], fill: 'D', stroke: 'X' },
+    { poly: [[12, 98], [22, 70], [32, 98]], fill: 'D', stroke: 'X' },
+    { poly: [[60, 72], [92, 72], [86, 80], [66, 80]], fill: 'X' },
+    { poly: [[76, 40], [76, 70], [62, 70]], fill: 'w', stroke: 'X' },
+    { poly: [[79, 48], [79, 70], [92, 70]], fill: 'Y', stroke: 'X' },
+    { line: [[76, 38], [76, 74]], width: 2.4, fill: 'X' },
   ] },
-  { id: 'cherry', name: 'Cherries', rows: [
-    '.......dd...',
-    '......d..dd.',
-    '.....d....dd',
-    '....d......d',
-    '...d.......d',
-    '.rrrr....rrr',
-    'rrwrrr..rwrr',
-    'rrrrrr..rrrr',
-    '.rrrr....rr.',
+
+  { id: 'lighthouse', name: 'Lighthouse', aspect: 1.25, shapes: [
+    { fill: 'b' },
+    { rect: [0, 40, 100, 50], fill: 'B' },
+    { poly: [[57, 22], [100, 8], [100, 36]], fill: 'Y' },
+    { poly: [[43, 22], [0, 8], [0, 36]], fill: 'Y' },
+    { ellipse: [18, 30, 14, 5], fill: 'w' }, { ellipse: [28, 26, 10, 5], fill: 'w' },
+    { ellipse: [82, 50, 14, 5], fill: 'w' }, { ellipse: [72, 46, 10, 5], fill: 'w' },
+    { rect: [0, 92, 100, 33], fill: 'n' },
+    { line: [[4, 100], [20, 100]], width: 3, fill: 'B' }, { line: [[70, 98], [92, 98]], width: 3, fill: 'B' },
+    { line: [[10, 108], [30, 108]], width: 3, fill: 'c' }, { line: [[64, 112], [90, 112]], width: 3, fill: 'c' },
+    { line: [[30, 118], [50, 118]], width: 3, fill: 'B' },
+    { poly: [[6, 125], [16, 106], [32, 98], [68, 98], [86, 108], [96, 125]], fill: 'e', stroke: 'X' },
+    { poly: [[44, 125], [52, 106], [68, 100], [86, 108], [96, 125]], fill: 'x', stroke: 'X' },
+    { poly: [[39, 100], [44, 34], [56, 34], [61, 100]], fill: 'w' },
+    { poly: [[40.5, 82], [59.5, 82], [58.5, 68], [41.5, 68]], fill: 'r' },
+    { poly: [[42.4, 56], [57.6, 56], [56.7, 46], [43.3, 46]], fill: 'r' },
+    { poly: [[39, 100], [44, 34], [56, 34], [61, 100]], stroke: 'X' },
+    { rect: [37, 29, 26, 6], fill: 'X' },
+    { rect: [43, 15, 14, 14], fill: 'y', stroke: 'X' },
+    { poly: [[40, 15], [50, 5], [60, 15]], fill: 'r', stroke: 'X' },
+    { rect: [47, 88, 7, 12], fill: 'K', stroke: 'X' },
+    { rect: [47.5, 57, 5, 7], fill: 'n', stroke: 'X' },
   ] },
-  { id: 'mushroom', name: 'Mushroom', rows: [
-    '...rrrrr...',
-    '.rrrwwrrrr.',
-    'rrwwwrrrwwr',
-    'rrwwwrrrrrr',
-    'rrrrrrrwwrr',
-    '.rrrrrrrrr.',
-    '....sss....',
-    '...sssss...',
-    '...sssss...',
-    '..sssssss..',
+
+  { id: 'balloons', name: 'Hot-air balloons', aspect: 1.25, shapes: [
+    { fill: 'b' },
+    { rect: [0, 45, 100, 40], fill: 'B' },
+    { ellipse: [18, 28, 15, 6], fill: 'w' }, { ellipse: [30, 24, 10, 6], fill: 'w' },
+    { ellipse: [84, 90, 16, 6], fill: 'w' }, { ellipse: [72, 86, 12, 6], fill: 'w' },
+    { ellipse: [20, 104, 22, 6], fill: 'w' },
+    { poly: [[0, 125], [0, 104], [14, 98], [34, 106], [52, 98], [72, 108], [100, 100], [100, 125]], fill: 'g', stroke: 'D' },
+    { poly: [[0, 125], [0, 116], [20, 112], [50, 118], [80, 112], [100, 116], [100, 125]], fill: 'D' },
+    { line: [[40, 64], [44, 78]], width: 1.8, fill: 'X' }, { line: [[60, 64], [56, 78]], width: 1.8, fill: 'X' },
+    { rect: [43, 76, 14, 9], fill: 'k', stroke: 'X' },
+    { ellipse: [50, 40, 25, 29], fill: 'r', stroke: 'X' },
+    { ellipse: [50, 40, 15, 29], fill: 'y', stroke: 'X' },
+    { ellipse: [50, 40, 6, 29], fill: 'r', stroke: 'X' },
+    { line: [[18, 76], [22, 88]], width: 1.6, fill: 'X' }, { line: [[34, 76], [30, 88]], width: 1.6, fill: 'X' },
+    { rect: [22, 87, 8, 6], fill: 'k', stroke: 'X' },
+    { ellipse: [26, 68, 13, 16], fill: 'n', stroke: 'X' },
+    { ellipse: [26, 68, 6, 16], fill: 'w', stroke: 'X' },
+    { line: [[76, 66], [79, 74]], width: 1.6, fill: 'X' }, { line: [[90, 66], [87, 74]], width: 1.6, fill: 'X' },
+    { rect: [78, 73, 10, 6], fill: 'k', stroke: 'X' },
+    { ellipse: [83, 56, 13, 16], fill: 'p', stroke: 'X' },
+    { ellipse: [83, 56, 6, 16], fill: 'w', stroke: 'X' },
   ] },
-  { id: 'apple', name: 'Apple', rows: [
-    '......kg..',
-    '.....k.gg.',
-    '..rrrkrrr.',
-    '.rrrrrrrrr',
-    '.rrwrrrrrr',
-    '.rwrrrrrrr',
-    '.rrrrrrrrr',
-    '.rrrrrrrrr',
-    '..rrrrrrr.',
-    '...rr.rr..',
+
+  { id: 'koi', name: 'Koi pond', aspect: 1.2, shapes: [
+    { fill: 'C' },
+    { ellipse: [50, 66, 16, 5], stroke: 'c' }, { ellipse: [64, 118, 14, 4], stroke: 'c' }, { ellipse: [86, 100, 10, 4], stroke: 'c' },
+    { circle: [12, 12, 11], fill: 'g', stroke: 'D' },
+    { poly: [[12, 12], [24, 8], [24, 18]], fill: 'C' },
+    { circle: [88, 66, 10], fill: 'g', stroke: 'D' },
+    { poly: [[88, 66], [78, 60], [78, 72]], fill: 'C' },
+    { circle: [14, 70, 10], fill: 'g', stroke: 'D' },
+    { poly: [[14, 70], [4, 62], [4, 74]], fill: 'C' },
+    ...petals(12, 12, 3.6, 6, 4, 2.6, 'p', 'P'), { circle: [12, 12, 2.4], fill: 'y' },
+    ...petals(88, 66, 3.6, 6, 4, 2.6, 'w', 'P'), { circle: [88, 66, 2.4], fill: 'y' },
+    { ellipse: [36, 56, 9, 3.4], rot: 50, fill: 'o', stroke: 'X' },
+    { ellipse: [38, 24, 9, 3.4], rot: -50, fill: 'o', stroke: 'X' },
+    { poly: [[74, 36], [98, 22], [91, 36], [98, 50]], fill: 'o', stroke: 'X' },
+    { poly: tube([[16, 36, 14], [25, 41, 17], [34, 43, 19], [43, 38, 19], [52, 33, 16], [61, 31, 13], [70, 34, 9], [79, 38, 6]]), fill: 'o', stroke: 'X' },
+    { circle: [34, 43, 7], fill: 'w' },
+    { circle: [52, 33, 6], fill: 'r' },
+    { circle: [24, 41, 4.4], fill: 'r' },
+    { circle: [20, 31, 1.8], fill: 'X' }, { circle: [20, 41, 1.8], fill: 'X' },
+    { ellipse: [74, 100, 9, 3.4], rot: -50, fill: 'w', stroke: 'X' },
+    { ellipse: [70, 82, 9, 3.4], rot: 50, fill: 'w', stroke: 'X' },
+    { poly: [[34, 98], [12, 86], [19, 98], [12, 110]], fill: 'w', stroke: 'X' },
+    { poly: tube([[88, 92, 12], [80, 92, 15], [72, 91, 16], [64, 93, 16], [56, 96, 13], [48, 98, 10], [40, 98, 7], [34, 98, 5]]), fill: 'w', stroke: 'X' },
+    { circle: [72, 91, 5.6], fill: 'r' },
+    { circle: [56, 96, 4], fill: 'X' },
+    { circle: [85, 87, 1.6], fill: 'X' }, { circle: [85, 97, 1.6], fill: 'X' },
+    { poly: [[-10, 130], [-10, 108], [4, 110], [8, 122], [6, 130]], fill: 'e', stroke: 'X' },
+    { poly: [[110, 130], [110, 110], [98, 114], [96, 130]], fill: 'e', stroke: 'X' },
+    { poly: [[110, -10], [110, 6], [96, 6], [92, -10]], fill: 'e', stroke: 'X' },
   ] },
-  { id: 'fish', name: 'Fish', rows: [
-    '....cccc....',
-    '...cccccc...',
-    '.ccccccccc.o',
-    'cccwxcccccoo',
-    'cccccccccooo',
-    'cwwwwwwwwcoo',
-    '.ccccccccc.o',
-    '...cccccc...',
+
+  { id: 'fox', name: 'Fox in snow', aspect: 1.2, shapes: [
+    { fill: 'b' },
+    { rect: [-5, 30, 110, 40], fill: 'B' },
+    { circle: [80, 18, 10], fill: 'w' },
+    { poly: [[-10, 82], [-10, 60], [8, 38], [16, 60], [22, 52], [30, 74], [36, 82]], fill: 'D', stroke: 'X' },
+    { poly: [[60, 82], [70, 50], [76, 40], [84, 62], [92, 46], [110, 58], [110, 82]], fill: 'D', stroke: 'X' },
+    { poly: [[-10, 130], [-10, 78], [30, 70], [70, 72], [110, 76], [110, 130]], fill: 'w', stroke: 'B' },
+    { ellipse: [74, 108, 22, 5], fill: 'B' }, { ellipse: [18, 100, 16, 4], fill: 'B' },
+    { ellipse: [74, 80, 18, 8], rot: -25, fill: 'o', stroke: 'X' },
+    { ellipse: [86, 70, 7, 5], rot: -45, fill: 'w', stroke: 'X' },
+    { ellipse: [46, 86, 20, 24], fill: 'o', stroke: 'X' },
+    { ellipse: [48, 92, 8, 14], fill: 'w' },
+    { rect: [40, 100, 6, 14], fill: 'X' }, { rect: [52, 100, 6, 14], fill: 'X' },
+    { poly: [[32, 40], [30, 18], [44, 32]], fill: 'o', stroke: 'X' },
+    { poly: [[56, 32], [70, 18], [66, 42]], fill: 'o', stroke: 'X' },
+    { poly: [[33, 36], [33, 24], [40, 32]], fill: 'X' },
+    { poly: [[60, 32], [66, 24], [64, 38]], fill: 'X' },
+    { ellipse: [49, 46, 19, 15], fill: 'o', stroke: 'X' },
+    { poly: [[30, 50], [49, 66], [68, 50], [58, 56], [49, 52], [40, 56]], fill: 'w' },
+    { circle: [49, 62, 3], fill: 'X' },
+    { rect: [38, 43, 4, 4], fill: 'X' }, { rect: [57, 43, 4, 4], fill: 'X' },
   ] },
-  { id: 'house', name: 'House', rows: [
-    '....rrr....',
-    '...rrrrr...',
-    '..rrrrrrr..',
-    '.rrrrrrrrr.',
-    'rrrrrrrrrrr',
-    '.sssssssss.',
-    '.sbbsssbbs.',
-    '.sbbsssbbs.',
-    '.ssskkksss.',
-    '.ssskkksss.',
+
+  { id: 'cabin', name: 'Mountain cabin', aspect: 1.2, shapes: [
+    { fill: 'b' },
+    { rect: [-5, 40, 110, 30], fill: 'B' },
+    { circle: [82, 22, 9], fill: 'y' },
+    { poly: [[-10, 82], [-10, 50], [24, 22], [54, 70], [60, 82]], fill: 'e', stroke: 'X' },
+    { poly: [[24, 22], [17, 34], [22, 32], [26, 38], [30, 31], [33, 34]], fill: 'w' },
+    { poly: [[40, 82], [70, 30], [110, 70], [110, 82]], fill: 'e', stroke: 'X' },
+    { poly: [[70, 30], [61, 44], [67, 41], [72, 47], [77, 41], [80, 44]], fill: 'w' },
+    { poly: [[-10, 130], [-10, 80], [30, 74], [60, 78], [110, 72], [110, 130]], fill: 'g', stroke: 'D' },
+    { poly: [[-10, 130], [-10, 104], [110, 100], [110, 130]], fill: 'D' },
+    { poly: [[44, 130], [52, 102], [60, 92], [68, 130]], fill: 's', stroke: 'X' },
+    { rect: [56, 56, 6, 20], fill: 'e', stroke: 'X' },
+    { ellipse: [60, 48, 5, 4], fill: 'w' }, { ellipse: [64, 40, 6, 4], fill: 'w' },
+    { rect: [26, 70, 44, 30], fill: 'k', stroke: 'X' },
+    { rect: [26, 78, 44, 1.6], fill: 'K' }, { rect: [26, 86, 44, 1.6], fill: 'K' }, { rect: [26, 93, 44, 1.6], fill: 'K' },
+    { poly: [[20, 71], [48, 50], [76, 71]], fill: 'r', stroke: 'X' },
+    { rect: [44, 80, 12, 20], fill: 'K', stroke: 'X' },
+    { rect: [32, 78, 9, 9], fill: 'y', stroke: 'X' }, { rect: [60, 78, 8, 9], fill: 'y', stroke: 'X' },
+    { poly: [[4, 130], [14, 82], [24, 130]], fill: 'D', stroke: 'X' },
+    { poly: [[78, 130], [88, 74], [98, 130]], fill: 'D', stroke: 'X' },
+    { poly: [[86, 130], [93, 90], [110, 130]], fill: 'g', stroke: 'X' },
   ] },
-  { id: 'cactus', name: 'Cactus', rows: [
-    '....p....',
-    '...ggg...',
-    '...gdg...',
-    'g..gdg..g',
-    'g..gdg..g',
-    'gg.gdg.gg',
-    '.ggggggg.',
-    '...gdg...',
-    '...gdg...',
-    '.kkkkkkk.',
-    '..kkkkk..',
+
+  { id: 'mushrooms', name: 'Mushroom forest', aspect: 1.2, shapes: [
+    { fill: 'D' },
+    { rect: [6, -10, 12, 110], fill: 'K', stroke: 'X' }, { rect: [80, -10, 14, 110], fill: 'K', stroke: 'X' },
+    { ellipse: [50, 26, 34, 11], fill: 'G' },
+    { ellipse: [12, 2, 24, 10], fill: 'g', stroke: 'X' }, { ellipse: [88, 2, 24, 10], fill: 'g', stroke: 'X' },
+    { ellipse: [50, -4, 20, 9], fill: 'g', stroke: 'X' },
+    { rect: [-5, 98, 110, 40], fill: 'g', stroke: 'D' },
+    { poly: [[-10, 130], [-10, 100], [20, 104], [40, 100], [60, 106], [80, 100], [110, 104], [110, 130]], fill: 'g', stroke: 'X' },
+    { poly: [[40, 130], [43, 82], [58, 82], [62, 130]], fill: 's', stroke: 'X' },
+    { poly: arcPts(51, 84, 36, 36, 180, 360, 18), fill: 'r', stroke: 'X' },
+    { circle: [38, 66, 5], fill: 'w' }, { circle: [56, 58, 6], fill: 'w' }, { circle: [66, 72, 4], fill: 'w' },
+    { poly: [[10, 130], [12, 94], [26, 94], [28, 130]], fill: 's', stroke: 'X' },
+    { poly: arcPts(19, 96, 17, 17, 180, 360, 14), fill: 'o', stroke: 'X' },
+    { circle: [14, 86, 3], fill: 'Y' }, { circle: [24, 84, 3], fill: 'Y' },
+    { poly: [[74, 130], [76, 98], [90, 98], [92, 130]], fill: 's', stroke: 'X' },
+    { poly: arcPts(83, 100, 15, 15, 180, 360, 14), fill: 'p', stroke: 'X' },
+    { circle: [80, 92, 3], fill: 'w' }, { circle: [88, 90, 2.4], fill: 'w' },
+    { circle: [30, 44, 2.6], fill: 'y' }, { circle: [68, 40, 2.6], fill: 'y' }, { circle: [90, 56, 2.6], fill: 'y' },
+    { circle: [8, 64, 2.6], fill: 'y' },
   ] },
-  { id: 'sailboat', name: 'Sailboat', rows: [
-    '....xr.....',
-    '....xww....',
-    '....xwww...',
-    '....xwwww..',
-    '....xwwwww.',
-    '....xwwwwww',
-    '....x......',
-    '.kkkkkkkkk.',
-    '..kkkkkkk..',
-    'bnbnbnbnbnb',
-    'nbnbnbnbnbn',
+
+  { id: 'rocket', name: 'Rocket and moon', aspect: 1.25, shapes: [
+    { fill: 'N' },
+    { rect: [-5, 70, 110, 60], fill: 'V' },
+    { circle: [74, 32, 22], fill: 'w', stroke: 'e' },
+    { circle: [66, 26, 5], fill: 'e' }, { circle: [82, 40, 4], fill: 'e' }, { circle: [78, 20, 3.4], fill: 'e' },
+    { circle: [12, 18, 3], fill: 'y' }, { circle: [30, 8, 2.6], fill: 'y' }, { circle: [10, 58, 2.6], fill: 'y' },
+    { circle: [46, 20, 2.4], fill: 'y' }, { circle: [92, 70, 2.6], fill: 'y' },
+    { circle: [18, 38, 8], fill: 'm', stroke: 'X' },
+    { ellipse: [18, 38, 13, 3], rot: -20, stroke: 'M' },
+    { poly: [[-10, 135], [-10, 106], [20, 100], [50, 106], [80, 100], [110, 104], [110, 135]], fill: 'e', stroke: 'X' },
+    { ellipse: [22, 114, 8, 3], fill: 'x' }, { ellipse: [74, 112, 10, 3], fill: 'x' },
+    { poly: [[40, 98], [50, 120], [60, 98]], fill: 'o', stroke: 'X' },
+    { poly: [[44, 98], [50, 112], [56, 98]], fill: 'y' },
+    { poly: [[36, 92], [24, 100], [24, 82], [34, 70]], fill: 'r', stroke: 'X' },
+    { poly: [[64, 92], [76, 100], [76, 82], [66, 70]], fill: 'r', stroke: 'X' },
+    { ellipse: [50, 66, 15, 32], fill: 'w', stroke: 'X' },
+    { poly: [[35, 46], [50, 14], [65, 46]], fill: 'r', stroke: 'X' },
+    { rect: [35, 76, 30, 5], fill: 'r' },
+    { circle: [50, 54, 7], fill: 'b', stroke: 'X' },
   ] },
-  { id: 'cat', name: 'Cat', rows: [
-    'oo........oo',
-    'ooo......ooo',
-    'oooooooooooo',
-    'ooogxooxgooo',
-    'oooooppooooo',
-    'ooowwwwwwooo',
-    'oooowwwwoooo',
-    '.oooooooooo.',
-    '..oooooooo..',
+
+  { id: 'owl', name: 'Owl at night', aspect: 1.2, shapes: [
+    { fill: 'N' },
+    { circle: [74, 30, 20], fill: 'y' },
+    { circle: [74, 30, 20], stroke: 'Y' },
+    { circle: [10, 14, 2.6], fill: 'w' }, { circle: [36, 8, 2.6], fill: 'w' }, { circle: [20, 40, 2.6], fill: 'w' },
+    { circle: [92, 70, 2.6], fill: 'w' }, { circle: [48, 20, 2.4], fill: 'w' },
+    { line: [[-10, 92], [30, 96], [70, 90], [110, 94]], width: 8, fill: 'k', stroke: 'X' },
+    { ellipse: [14, 86, 8, 4], rot: 30, fill: 'g', stroke: 'D' },
+    { ellipse: [86, 84, 9, 4], rot: -30, fill: 'g', stroke: 'D' },
+    { ellipse: [92, 100, 8, 4], rot: 20, fill: 'D', stroke: 'X' },
+    { ellipse: [50, 66, 26, 30], fill: 'k', stroke: 'X' },
+    { ellipse: [50, 72, 16, 22], fill: 's' },
+    { ellipse: [50, 66, 6, 3], fill: 'k' }, { ellipse: [50, 76, 6, 3], fill: 'k' }, { ellipse: [50, 86, 6, 3], fill: 'k' },
+    { ellipse: [28, 68, 8, 20], rot: 12, fill: 'K', stroke: 'X' },
+    { ellipse: [72, 68, 8, 20], rot: -12, fill: 'K', stroke: 'X' },
+    { poly: [[28, 44], [24, 24], [40, 34]], fill: 'k', stroke: 'X' },
+    { poly: [[72, 44], [76, 24], [60, 34]], fill: 'k', stroke: 'X' },
+    { ellipse: [50, 46, 24, 18], fill: 'k', stroke: 'X' },
+    { circle: [39, 46, 10], fill: 's', stroke: 'X' },
+    { circle: [61, 46, 10], fill: 's', stroke: 'X' },
+    { circle: [39, 46, 6], fill: 'Y', stroke: 'X' }, { circle: [61, 46, 6], fill: 'Y', stroke: 'X' },
+    { circle: [39, 46, 3], fill: 'X' }, { circle: [61, 46, 3], fill: 'X' },
+    { poly: [[46, 50], [54, 50], [50, 60]], fill: 'o', stroke: 'X' },
+    { rect: [38, 92, 6, 5], fill: 'o', stroke: 'X' }, { rect: [56, 92, 6, 5], fill: 'o', stroke: 'X' },
   ] },
-  { id: 'rocket', name: 'Rocket', rows: [
-    '....r....',
-    '...rrr...',
-    '..rrrrr..',
-    '..wwwww..',
-    '..wbbbw..',
-    '..wbbbw..',
-    '..wwwww..',
-    '..wwwww..',
-    '.rrwwwrr.',
-    'rr.eee.rr',
-    '...ooo...',
-    '...oyo...',
-    '....y....',
+
+  { id: 'vase', name: 'Flower vase', aspect: 1.25, shapes: [
+    { fill: 'O' },
+    { rect: [-5, 100, 110, 30], fill: 'K' },
+    { rect: [-5, 100, 110, 3], fill: 'X' },
+    { line: [[50, 80], [22, 44]], width: 3, fill: 'D' },
+    { line: [[50, 80], [50, 30]], width: 3, fill: 'D' },
+    { line: [[50, 80], [78, 46]], width: 3, fill: 'D' },
+    { line: [[50, 80], [36, 54]], width: 3, fill: 'D' },
+    { line: [[50, 80], [64, 56]], width: 3, fill: 'D' },
+    { ellipse: [38, 70, 9, 3.6], rot: -35, fill: 'g', stroke: 'D' },
+    { ellipse: [62, 70, 9, 3.6], rot: 35, fill: 'g', stroke: 'D' },
+    ...petals(22, 40, 8, 8, 6, 3.6, 'w', 'X'), { circle: [22, 40, 5.6], fill: 'y', stroke: 'X' },
+    ...petals(78, 42, 8, 8, 6, 3.6, 'p', 'X'), { circle: [78, 42, 5.6], fill: 'y', stroke: 'X' },
+    ...petals(50, 26, 9, 10, 7, 3.6, 'y', 'X'), { circle: [50, 26, 7], fill: 'K', stroke: 'X' },
+    { poly: [[26, 56], [30, 44], [36, 50], [42, 44], [44, 56], [36, 62]], fill: 'r', stroke: 'X' },
+    { poly: [[56, 58], [58, 46], [64, 52], [70, 46], [74, 58], [64, 64]], fill: 'r', stroke: 'X' },
+    { poly: [[34, 74], [36, 62], [64, 62], [66, 74], [78, 100], [22, 100]], fill: 'n', stroke: 'X' },
+    { poly: [[40, 62], [60, 62], [58, 54], [42, 54]], fill: 'n', stroke: 'X' },
+    { rect: [24, 82, 52, 4], fill: 'B' },
+    { ellipse: [50, 92, 12, 4], fill: 'B' },
   ] },
-  { id: 'butterfly', name: 'Butterfly', rows: [
-    '..x......x..',
-    '...x....x...',
-    'mmm..xx..mmm',
-    'mmmmmxxmmmmm',
-    'mymmmxxmmmym',
-    'mmmmmxxmmmmm',
-    '.pppmxxmppp.',
-    '..ppmxxmpp..',
-    '...pp..pp...',
+
+  { id: 'sailboat', name: 'Sailboat', aspect: 1.15, shapes: [
+    { fill: 'b' },
+    { rect: [-5, 30, 110, 30], fill: 'B' },
+    { circle: [18, 20, 9], fill: 'y' },
+    { ellipse: [74, 20, 16, 6], fill: 'w' }, { ellipse: [86, 24, 11, 5], fill: 'w' },
+    { ellipse: [34, 40, 12, 4], fill: 'w' },
+    { poly: [[110, 62], [110, 52], [98, 46], [82, 50], [74, 62]], fill: 'D', stroke: 'X' },
+    { rect: [-5, 60, 110, 60], fill: 'n' },
+    { rect: [-5, 86, 110, 34], fill: 'C' },
+    { line: [[6, 68], [22, 68]], width: 3, fill: 'w' }, { line: [[66, 68], [88, 68]], width: 3, fill: 'w' },
+    { line: [[8, 78], [26, 78]], width: 3, fill: 'B' }, { line: [[72, 78], [94, 78]], width: 3, fill: 'B' },
+    { line: [[6, 96], [26, 96]], width: 3, fill: 'B' }, { line: [[62, 104], [90, 104]], width: 3, fill: 'B' },
+    { line: [[30, 110], [50, 110]], width: 3, fill: 'B' },
+    { poly: [[46, 24], [46, 78], [20, 78]], fill: 'w', stroke: 'X' },
+    { poly: [[52, 34], [52, 78], [80, 78]], fill: 'w', stroke: 'X' },
+    { poly: [[52, 48], [52, 62], [70, 62]], fill: 'r' },
+    { poly: [[46, 22], [46, 14], [56, 18]], fill: 'y', stroke: 'X' },
+    { line: [[49, 82], [49, 16]], width: 2.4, fill: 'X' },
+    { poly: [[12, 78], [88, 78], [78, 98], [24, 98]], fill: 'R', stroke: 'X' },
+    { rect: [16, 79, 68, 4], fill: 'w' },
+    { circle: [40, 90, 2.4], fill: 'y' }, { circle: [52, 90, 2.4], fill: 'y' }, { circle: [64, 90, 2.4], fill: 'y' },
+    { poly: [[12, 78], [88, 78], [78, 98], [24, 98]], stroke: 'X' },
   ] },
-  { id: 'sunflower', name: 'Sunflower', rows: [
-    '....yyy....',
-    '..yyyyyyy..',
-    '.yyykkkyyy.',
-    '.yykkkkkyy.',
-    'yyykkkkkyyy',
-    '.yykkkkkyy.',
-    '.yyykkkyyy.',
-    '..yyyyyyy..',
-    '.....d.....',
-    '..ggdd.....',
-    '..gggd.....',
-    '.....d.gg..',
-    '.....dgg...',
+
+  { id: 'fish', name: 'Tropical fish', aspect: 1.2, shapes: [
+    { fill: 'c' },
+    { rect: [-5, 30, 110, 40], fill: 'b' },
+    { rect: [-5, 70, 110, 60], fill: 'n' },
+    { poly: [[-10, 130], [-10, 104], [30, 108], [60, 102], [110, 106], [110, 130]], fill: 's', stroke: 'k' },
+    { circle: [88, 14, 4], stroke: 'w' }, { circle: [80, 30, 3], stroke: 'w' }, { circle: [92, 46, 3.6], stroke: 'w' },
+    { line: [[90, 106], [88, 86], [94, 70]], width: 3.4, fill: 'D' },
+    { line: [[96, 106], [98, 84], [94, 62]], width: 3.4, fill: 'g' },
+    { poly: [[6, 106], [4, 88], [12, 94], [14, 80], [22, 92], [24, 106]], fill: 'r', stroke: 'X' },
+    { poly: [[24, 106], [28, 92], [36, 100], [40, 106]], fill: 'p', stroke: 'X' },
+    { poly: [[62, 52], [86, 36], [82, 52], [86, 68]], fill: 'o', stroke: 'X' },
+    { ellipse: [40, 52, 26, 17], fill: 'o', stroke: 'X' },
+    { poly: [[32, 36], [42, 22], [56, 38]], fill: 'o', stroke: 'X' },
+    { ellipse: [28, 52, 3.4, 13], fill: 'w', stroke: 'X' },
+    { ellipse: [44, 52, 3.6, 16], fill: 'w', stroke: 'X' },
+    { circle: [20, 46, 3.4], fill: 'w', stroke: 'X' }, { circle: [20, 46, 1.4], fill: 'X' },
+    { poly: [[74, 88], [90, 78], [90, 98]], fill: 'y', stroke: 'X' },
+    { poly: [[54, 80], [60, 72], [68, 82]], fill: 'y', stroke: 'X' },
+    { ellipse: [60, 88, 18, 11], fill: 'y', stroke: 'X' },
+    { circle: [48, 85, 2], fill: 'X' },
+    { line: [[52, 90], [68, 90]], width: 2.4, fill: 'X' },
   ] },
-  { id: 'tree', name: 'Pine tree', rows: [
-    '.....y.....',
-    '....ggg....',
-    '...ggggg...',
-    '..ggrgggg..',
-    '.ggggggggg.',
-    '..gggggrg..',
-    '.ggggggggg.',
-    'gggggggrggg',
-    '....kkk....',
-    '....kkk....',
+
+  { id: 'blossom', name: 'Cherry blossom', aspect: 1.25, shapes: [
+    { fill: 'B' },
+    { ellipse: [84, 18, 12, 4], fill: 'w' }, { ellipse: [72, 22, 8, 4], fill: 'w' },
+    { ellipse: [10, 26, 12, 4], fill: 'w' },
+    { poly: [[-10, 90], [-10, 76], [12, 54], [18, 40], [28, 40], [34, 54], [56, 72], [80, 66], [110, 74], [110, 90]], fill: 'b', stroke: 'n' },
+    { poly: [[18, 40], [12, 54], [17, 51], [22, 56], [27, 50], [34, 54], [28, 40]], fill: 'w' },
+    { rect: [-5, 82, 110, 50], fill: 'g', stroke: 'D' },
+    { rect: [-5, 108, 110, 30], fill: 'D' },
+    { poly: [[42, 130], [46, 98], [49, 80], [46, 62], [54, 62], [56, 80], [60, 98], [66, 130]], fill: 'K', stroke: 'X' },
+    { line: [[48, 66], [30, 50], [22, 42]], width: 7, fill: 'K', stroke: 'X' },
+    { line: [[54, 66], [72, 50], [80, 42]], width: 7, fill: 'K', stroke: 'X' },
+    { line: [[50, 64], [50, 40]], width: 7, fill: 'K', stroke: 'X' },
+    { circle: [50, 28, 17], fill: 'p', stroke: 'P' },
+    { circle: [34, 36, 12], fill: 'p', stroke: 'P' },
+    { circle: [68, 34, 13], fill: 'p', stroke: 'P' },
+    { circle: [20, 44, 9], fill: 'p', stroke: 'P' },
+    { circle: [82, 44, 10], fill: 'p', stroke: 'P' },
+    { circle: [46, 22, 5], fill: 'w' }, { circle: [64, 30, 4], fill: 'w' }, { circle: [32, 34, 4], fill: 'w' },
+    { circle: [82, 42, 3.6], fill: 'w' }, { circle: [20, 44, 3.4], fill: 'w' },
+    { circle: [56, 38, 3], fill: 'P' }, { circle: [74, 42, 3], fill: 'P' }, { circle: [40, 44, 3], fill: 'P' },
+    { circle: [30, 70, 2.4], fill: 'p' }, { circle: [74, 78, 2.4], fill: 'p' }, { circle: [22, 94, 2.6], fill: 'p' },
+    { circle: [84, 100, 2.6], fill: 'p' }, { circle: [34, 116, 2.6], fill: 'p' }, { circle: [66, 66, 2.4], fill: 'p' },
   ] },
+
+  { id: 'desert', name: 'Desert', aspect: 1.0, shapes: [
+    { fill: 'b' },
+    { rect: [-5, 30, 110, 36], fill: 'B' },
+    { circle: [86, 38, 10], fill: 'y' },
+    { poly: [[4, 68], [8, 54], [14, 50], [38, 50], [44, 56], [48, 68]], fill: 'k', stroke: 'X' },
+    { poly: [[32, 68], [32, 50], [38, 50], [44, 56], [48, 68]], fill: 'K' },
+    { poly: [[4, 68], [8, 54], [14, 50], [38, 50], [44, 56], [48, 68]], stroke: 'X' },
+    { poly: [[-10, 110], [-10, 68], [30, 64], [70, 70], [110, 64], [110, 110]], fill: 'Y', stroke: 'k' },
+    { poly: [[-10, 110], [-10, 86], [26, 80], [60, 90], [110, 84], [110, 110]], fill: 's', stroke: 'k' },
+    { poly: [[56, 110], [70, 96], [110, 92], [110, 110]], fill: 'k', stroke: 'K' },
+    { ellipse: [80, 78, 9, 5], fill: 'e', stroke: 'X' }, { ellipse: [90, 74, 5, 4], fill: 'e', stroke: 'X' },
+    { poly: [[60, 44], [70, 44], [70, 61], [76, 61], [76, 50], [82, 50], [82, 67], [70, 67], [70, 110], [60, 110], [60, 73], [48, 73], [48, 56], [54, 56], [54, 67], [60, 67]], fill: 'g', stroke: 'D' },
+    { line: [[65, 48], [65, 106]], width: 2.4, fill: 'D' },
+    { line: [[79, 54], [79, 64]], width: 2.4, fill: 'D' },
+    { line: [[51, 60], [51, 70]], width: 2.4, fill: 'D' },
+    { poly: [[14, 88], [20, 88], [20, 98], [26, 98], [26, 92], [30, 92], [30, 104], [20, 104], [20, 120], [14, 120]], fill: 'g', stroke: 'D' },
+  ] },
+
 ];
+
+const PICTURES = SCENES.map((sc) => ({ id: sc.id, name: sc.name, rows: rasterize(sc, ART.width) }));
 
 // The ONE adjacency (4-neighbour): movement, "touches" and the generator's flood share it.
 function neighbours(x, y) {
@@ -337,35 +689,98 @@ function hashString(str) {
 }
 
 // Peel the picture from the outside in: each step is the full flood region of one
-// seeded-random colour that currently has a non-empty region.
+// seeded-random colour that currently has a non-empty region. Same result as running
+// `flood` for every colour on every step, but one BFS per step: it walks the passable
+// space E (ring + empty cells reachable from it) and collects each colour's frontier
+// (its cells touching E). A colour's region then grows from its frontier through its
+// own cells and through empty cells outside E (transparent pockets that colour encloses).
 function peelOrder(board, rng) {
-  const cells = Array.from(board.cells);
-  const work = { w: board.w, h: board.h, cells };
+  const { w, h } = board;
+  const pw = w + 2;
+  const size = pw * (h + 2);
+  const grid = new Int8Array(size).fill(-1); // padded: the ring is empty
+  let left = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const c = board.cells[y * w + x];
+      grid[(y + 1) * pw + x + 1] = c;
+      if (c !== -1) left++;
+    }
+  }
   const nColours = board.colours.length;
+  const inE = new Int32Array(size);
+  const inFront = new Int32Array(size);
+  const inRegion = new Int32Array(size);
+  const queue = new Int32Array(size);
+  const offs = [-pw, 1, pw, -1];
+  let stamp = 0;
+  let regionStamp = 0;
   const steps = [];
-  let left = cells.filter((c) => c !== -1).length;
   while (left > 0) {
+    stamp++;
+    const frontiers = Array.from({ length: nColours }, () => []);
+    let tail = 0;
+    inE[0] = stamp;
+    queue[tail++] = 0;
+    for (let head = 0; head < tail; head++) {
+      const k = queue[head];
+      const kx = k % pw;
+      const ky = (k - kx) / pw;
+      for (let d = 0; d < 4; d++) {
+        if (d === 0 ? ky === 0 : d === 1 ? kx === pw - 1 : d === 2 ? ky === h + 1 : kx === 0) continue;
+        const n = k + offs[d];
+        const c = grid[n];
+        if (c === -1) {
+          if (inE[n] !== stamp) { inE[n] = stamp; queue[tail++] = n; }
+        } else if (inFront[n] !== stamp) {
+          inFront[n] = stamp;
+          frontiers[c].push(n);
+        }
+      }
+    }
     const options = [];
     for (let c = 0; c < nColours; c++) {
-      const region = flood(work, c);
-      if (region.length) options.push({ colour: c, cells: region });
+      if (!frontiers[c].length) continue;
+      regionStamp++;
+      const region = [];
+      const stack = frontiers[c];
+      for (const k of stack) inRegion[k] = regionStamp;
+      for (let i = 0; i < stack.length; i++) {
+        const k = stack[i];
+        if (grid[k] === c) region.push((Math.floor(k / pw) - 1) * w + (k % pw) - 1);
+        const kx = k % pw;
+        const ky = (k - kx) / pw;
+        for (let d = 0; d < 4; d++) {
+          if (d === 0 ? ky === 0 : d === 1 ? kx === pw - 1 : d === 2 ? ky === h + 1 : kx === 0) continue;
+          const n = k + offs[d];
+          const g = grid[n];
+          if ((g !== c && (g !== -1 || inE[n] === stamp)) || inRegion[n] === regionStamp) continue;
+          inRegion[n] = regionStamp;
+          stack.push(n);
+        }
+      }
+      options.push({ colour: c, cells: region.sort((a, b) => a - b) });
     }
     const pick = options[Math.floor(rng() * options.length)];
-    for (const i of pick.cells) cells[i] = -1;
+    for (const i of pick.cells) grid[(Math.floor(i / w) + 1) * pw + (i % w) + 1] = -1;
     left -= pick.cells.length;
     steps.push(pick);
   }
   return steps;
 }
 
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+// Largest ball for a picture of `total` cells: about 37 for a 2400-cell picture.
+function maxBallFor(total) {
+  return clamp(Math.round(0.75 * Math.sqrt(total)), 6, 60);
+}
 
 function buildLevel(pic) {
   const board = parsePicture(pic);
   const rng = mulberry32(hashString(pic.id));
   const steps = peelOrder(board, rng);
   const total = steps.reduce((n, s) => n + s.cells.length, 0);
-  const maxBall = clamp(Math.round(total / 12), 6, 30);
+  const maxBall = maxBallFor(total);
   const peel = [];
   for (const step of steps) {
     const n = step.cells.length;
@@ -404,6 +819,7 @@ function newGame(level) {
     lostReason: null,
     tickCount: 0,
     nextSnakeId: 0,
+    eaten: 0, // cells eaten so far; the view redraws its cell layer when this changes
   };
 }
 
@@ -442,33 +858,49 @@ function tapPeg(game, i) {
 
 // Rule: BFS from the head over ring + empty cells; target = nearest own-colour cell
 // touching that region. Returns the path of cells to step through (last is the target).
+// Cells are keyed over the padded (w+2)x(h+2) grid. The buffers are reused between calls;
+// `seenAt` holds the call's generation for each visited key, so nothing needs clearing.
+let bfsParent = new Int32Array(0);
+let bfsSeen = new Int32Array(0);
+let bfsQueue = new Int32Array(0);
+let bfsGen = 0;
+const BFS_DX = [0, 1, 0, -1]; // the order of `neighbours`
+const BFS_DY = [-1, 0, 1, 0];
+
 function findTarget(game, snake) {
-  const [hx, hy] = snake.body[0];
-  const key = (x, y) => (y + 1) * (game.w + 2) + (x + 1);
-  const parent = new Map([[key(hx, hy), null]]);
-  const queue = [[hx, hy]];
-  const pathTo = (x, y) => {
-    const path = [];
-    let k = key(x, y);
-    let cur = [x, y];
-    while (parent.get(k)) {
-      path.unshift(cur);
-      cur = parent.get(k);
-      k = key(cur[0], cur[1]);
-    }
-    return path;
-  };
-  for (let i = 0; i < queue.length; i++) {
-    const [x, y] = queue[i];
-    for (const [nx, ny] of neighbours(x, y)) {
+  const { w, h } = game;
+  const pw = w + 2;
+  const size = pw * (h + 2);
+  if (bfsParent.length < size) {
+    bfsParent = new Int32Array(size);
+    bfsSeen = new Int32Array(size);
+    bfsQueue = new Int32Array(size);
+    bfsGen = 0;
+  }
+  const gen = ++bfsGen;
+  const start = (snake.body[0][1] + 1) * pw + snake.body[0][0] + 1;
+  bfsSeen[start] = gen;
+  bfsQueue[0] = start;
+  let tail = 1;
+  for (let head = 0; head < tail; head++) {
+    const k = bfsQueue[head];
+    const x = (k % pw) - 1;
+    const y = Math.floor(k / pw) - 1;
+    for (let d = 0; d < 4; d++) {
+      const nx = x + BFS_DX[d];
+      const ny = y + BFS_DY[d];
       if (!inRing(game, nx, ny)) continue;
-      if (inGrid(game, nx, ny) && game.cells[ny * game.w + nx] === snake.colour) {
-        parent.set(key(nx, ny), [x, y]);
-        return { path: pathTo(nx, ny) };
+      const nk = (ny + 1) * pw + nx + 1;
+      const cell = inGrid(game, nx, ny) ? game.cells[ny * w + nx] : -1;
+      if (cell === snake.colour) {
+        const path = [[nx, ny]];
+        for (let at = k; at !== start; at = bfsParent[at]) path.push([(at % pw) - 1, Math.floor(at / pw) - 1]);
+        return { path: path.reverse() };
       }
-      if (!isPassable(game, nx, ny) || parent.has(key(nx, ny))) continue;
-      parent.set(key(nx, ny), [x, y]);
-      queue.push([nx, ny]);
+      if (cell !== -1 || bfsSeen[nk] === gen) continue;
+      bfsSeen[nk] = gen;
+      bfsParent[nk] = k;
+      bfsQueue[tail++] = nk;
     }
   }
   return null;
@@ -495,11 +927,12 @@ function remainingCells(game) {
 function stepSnake(game, snake, target) {
   const next = target.path[0];
   snake.body.unshift(next);
-  if (snake.body.length > SNAKE_LEN) snake.body.length = SNAKE_LEN;
+  if (snake.body.length > SNAKE_MAX) snake.body.length = SNAKE_MAX;
   const idx = next[1] * game.w + next[0];
   // Ring cells are not in the grid: without the guard x=-1 or x=w wraps to the far edge.
   if (inGrid(game, next[0], next[1]) && game.cells[idx] === snake.colour) {
     game.cells[idx] = -1;
+    game.eaten++;
     snake.count--;
   }
   if (snake.count <= 0) game.active.splice(game.active.indexOf(snake), 1);
@@ -533,13 +966,14 @@ const RECOVERY_KEY = 'graze_v1_recovery';
 let canonicalBad = false;
 let recoveryBad = false;
 let writeFailed = false;
-let progress = { cleared: [], current: null };
+let progress = { cleared: [], current: null, fast: false };
 
 function parseProgress(b) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
   if (!Array.isArray(b.cleared) || !b.cleared.every((id) => typeof id === 'string')) return null;
   if (b.current !== null && typeof b.current !== 'string') return null;
-  return { cleared: b.cleared.slice(), current: b.current };
+  // fast is a preference added after v1: missing or not a boolean reads as off, never as corrupt.
+  return { cleared: b.cleared.slice(), current: b.current, fast: b.fast === true };
 }
 
 // { status: 'absent' | 'corrupt' | 'ok', value } for one key.
@@ -555,18 +989,18 @@ function readKey(key, parse) {
 
 function loadProgress() {
   const stored = readKey(STORE_KEY, parseProgress);
-  if (stored.status !== 'corrupt') return stored.value || { cleared: [], current: null };
+  if (stored.status !== 'corrupt') return stored.value || { cleared: [], current: null, fast: false };
   const recovered = readKey(RECOVERY_KEY, parseProgress);
   canonicalBad = true;
   if (recovered.status === 'corrupt') {
     recoveryBad = true;
     alert(`Saved Graze progress "${STORE_KEY}" and "${RECOVERY_KEY}" could not be read - both look corrupted.\n\n` +
           'Both copies are left untouched. This session keeps its progress in memory only.');
-    return { cleared: [], current: null };
+    return { cleared: [], current: null, fast: false };
   }
   alert(`Saved Graze progress "${STORE_KEY}" could not be read - it looks corrupted.\n\n` +
         `The original is left untouched so it can be recovered. New progress is saved separately under "${RECOVERY_KEY}".`);
-  return recovered.value || { cleared: [], current: null };
+  return recovered.value || { cleared: [], current: null, fast: false };
 }
 
 function reportWriteFailure(err) {
@@ -586,7 +1020,7 @@ function saveProgress() {
     }
   }
   try {
-    localStorage.setItem(target, JSON.stringify({ cleared: progress.cleared, current: progress.current }));
+    localStorage.setItem(target, JSON.stringify({ cleared: progress.cleared, current: progress.current, fast: progress.fast }));
   } catch (err) {
     reportWriteFailure(err);
   }
@@ -603,7 +1037,7 @@ function resetProgress() {
   } catch (err) {
     reportWriteFailure(err);
   }
-  progress = { cleared: [], current: null };
+  progress = { cleared: [], current: null, fast: progress.fast }; // speed is a preference, not progress
   startLevel(0);
 }
 
@@ -629,13 +1063,14 @@ const els = {
   active: document.getElementById('active'),
   level: document.getElementById('level'),
   dialog: document.getElementById('dialog'),
+  fast: document.getElementById('fast'),
 };
 const LANE_SHOWN = 4; // balls drawn per lane; the rest are a "+n" count
 const MAX_TICKS_PER_FRAME = 5;
 const EMPTY_DOT = '#1f1f24';
 
 let levelIndex = 0;
-let cell = 0;                 // css px per grid cell, including the ring
+let cell = 0;                 // css px per grid cell (fractional), including the ring
 let dpr = 1;
 let prevBodies = new Map();   // snake id -> body before the latest tick, for interpolation
 let acc = 0;
@@ -643,6 +1078,9 @@ let lastFrame = null;
 let reported = null;          // the game whose end has been shown
 let dialogName = null;
 let controlsSig = '';
+let layer = null;             // offscreen canvas holding the cells; the board blits it each frame
+let layerGame = null;         // the game and eaten count the layer shows
+let layerEaten = -1;
 
 function hexRgb(hex) {
   const n = parseInt(hex.slice(1), 16);
@@ -659,28 +1097,43 @@ function shade(hex, f) {
 function sizeCanvas() {
   const cw = Number(els.stage.clientWidth) || 320;
   const ch = Number(els.stage.clientHeight) || 320;
-  cell = Math.max(4, Math.floor(Math.min(cw / (game.w + 2), ch / (game.h + 2))));
+  cell = Math.min(cw / (game.w + 2), ch / (game.h + 2));
   dpr = window.devicePixelRatio || 1;
-  els.board.style.width = `${cell * (game.w + 2)}px`;
-  els.board.style.height = `${cell * (game.h + 2)}px`;
-  els.board.width = Math.round(cell * (game.w + 2) * dpr);
-  els.board.height = Math.round(cell * (game.h + 2) * dpr);
+  const wide = cell * (game.w + 2);
+  const high = cell * (game.h + 2);
+  els.board.style.width = `${wide}px`;
+  els.board.style.height = `${high}px`;
+  els.board.width = Math.round(wide * dpr);
+  els.board.height = Math.round(high * dpr);
+  if (!layer) layer = document.createElement('canvas');
+  layer.width = els.board.width;
+  layer.height = els.board.height;
+  layerEaten = -1; // a resize clears the layer
+}
+
+// The first points of the body that are drawn: a snake shortens as its count runs down.
+function visibleBody(snake) {
+  return snake.body.slice(0, clamp(snake.count + 2, 3, SNAKE_MAX));
 }
 
 function snakePoints(snake, alpha) {
   const prev = prevBodies.get(snake.id);
-  return snake.body.map((c, i) => {
+  return visibleBody(snake).map((c, i) => {
     const old = prev ? prev[i] || prev[prev.length - 1] : c;
     return [(old[0] + (c[0] - old[0]) * alpha + 1.5) * cell, (old[1] + (c[1] - old[1]) * alpha + 1.5) * cell];
   });
 }
 
-function renderBoard(alpha) {
-  const ctx = els.board.getContext('2d');
+// Redraw the cell layer: empty cells and the ring as small dots so the route is visible,
+// then every uneaten cell. Edges snap to device pixels so same-colour cells have no seams;
+// the 1-device-pixel gap between cells is dropped when they are under ~6 css px.
+function drawLayer() {
+  const ctx = layer.getContext('2d');
   const colours = game.level.colours;
+  const gap = cell < 6 ? 0 : 1 / dpr;
+  const edge = (i) => Math.round(i * cell * dpr) / dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cell * (game.w + 2), cell * (game.h + 2));
-  // Empty cells and the ring, as small dots so the route is visible.
   const dot = Math.max(2, cell * 0.16);
   ctx.fillStyle = EMPTY_DOT;
   ctx.beginPath();
@@ -696,14 +1149,30 @@ function renderBoard(alpha) {
       const c = game.cells[y * game.w + x];
       if (c === -1) continue;
       ctx.fillStyle = colours[c];
-      ctx.fillRect((x + 1) * cell + 0.5, (y + 1) * cell + 0.5, cell - 1, cell - 1);
+      const left = edge(x + 1);
+      const top = edge(y + 1);
+      ctx.fillRect(left, top, edge(x + 2) - left - gap, edge(y + 2) - top - gap);
     }
   }
+  layerGame = game;
+  layerEaten = game.eaten;
+}
+
+function renderBoard(alpha) {
+  if (layerGame !== game || layerEaten !== game.eaten) drawLayer();
+  const ctx = els.board.getContext('2d');
+  const colours = game.level.colours;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, els.board.width, els.board.height);
+  ctx.drawImage(layer, 0, 0);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `bold ${Math.round(cell * 0.5)}px monospace`;
+  const bodyWidth = Math.max(6, cell * 0.62);
+  const headR = Math.max(9, cell * 0.36);
+  ctx.font = `bold ${Math.max(11, Math.round(cell * 0.5))}px monospace`;
   for (const snake of game.active) {
     const colour = colours[snake.colour];
     const pts = snakePoints(snake, alpha);
@@ -711,13 +1180,13 @@ function renderBoard(alpha) {
     ctx.moveTo(pts[0][0], pts[0][1]);
     for (const p of pts) ctx.lineTo(p[0], p[1]);
     ctx.strokeStyle = shade(colour, 0.45);
-    ctx.lineWidth = cell * 0.62 + 3;
+    ctx.lineWidth = bodyWidth + 3;
     ctx.stroke();
     ctx.strokeStyle = colour;
-    ctx.lineWidth = cell * 0.62;
+    ctx.lineWidth = bodyWidth;
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(pts[0][0], pts[0][1], cell * 0.36, 0, Math.PI * 2);
+    ctx.arc(pts[0][0], pts[0][1], headR, 0, Math.PI * 2);
     ctx.fillStyle = colour;
     ctx.fill();
     ctx.fillStyle = inkFor(colour);
@@ -831,6 +1300,22 @@ function chooseLevel(index) {
 
 function restartLevel() { startLevel(levelIndex); }
 
+// ms per tick: RULES.tickMs, halved by the 2x toggle. RULES itself is never changed.
+function tickInterval() {
+  return progress.fast ? RULES.tickMs / 2 : RULES.tickMs;
+}
+
+function renderFast() {
+  els.fast.classList.toggle('on', progress.fast);
+  els.fast.setAttribute('aria-pressed', String(progress.fast));
+}
+
+function toggleFast() {
+  progress.fast = !progress.fast;
+  saveProgress();
+  renderFast();
+}
+
 function nextLevel() { startLevel((levelIndex + 1) % LEVELS.length); }
 
 function recordWin() {
@@ -842,18 +1327,19 @@ function recordWin() {
 function frame(now) {
   requestAnimationFrame(frame);
   if (lastFrame === null) lastFrame = now;
-  acc += Math.min(now - lastFrame, RULES.tickMs * MAX_TICKS_PER_FRAME);
+  const step = tickInterval();
+  acc += Math.min(now - lastFrame, step * MAX_TICKS_PER_FRAME);
   lastFrame = now;
   let ran = 0;
-  while (acc >= RULES.tickMs && ran < MAX_TICKS_PER_FRAME && game.status === 'playing') {
+  while (acc >= step && ran < MAX_TICKS_PER_FRAME && game.status === 'playing') {
     prevBodies = new Map(game.active.map((s) => [s.id, s.body.slice()]));
     tick(game);
-    acc -= RULES.tickMs;
+    acc -= step;
     ran++;
   }
   if (game.status !== 'playing') acc = 0;
-  acc = Math.min(acc, RULES.tickMs - 1);
-  renderBoard(acc / RULES.tickMs);
+  acc = Math.min(acc, step - 1);
+  renderBoard(acc / step);
   renderControls();
   if (game.status !== 'playing' && reported !== game) {
     reported = game;
@@ -864,6 +1350,7 @@ function frame(now) {
 
 // ===== boot =====
 progress = loadProgress();
+renderFast();
 window.addEventListener('resize', () => { sizeCanvas(); renderBoard(0); });
 document.addEventListener('keydown', onKey);
 startLevel(startIndex());
