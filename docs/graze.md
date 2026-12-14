@@ -15,6 +15,9 @@ snakes move.
   through the ring and through eaten cells, using 4-neighbour adjacency
   (`neighbours`). They cannot cross another colour's uneaten cells, and they
   never block each other.
+- Snakes keep up to `SNAKE_MAX = 14` body cells. The view draws only the first
+  `clamp(count + 2, 3, 14)`, so a snake shortens as it eats. `game.eaten`
+  counts eaten cells (bumped in `stepSnake`) and tells the view when to redraw.
 - `findTarget` runs a BFS from the head to the nearest reachable cell of the
   snake's colour. The snake steps toward it and eats it on arrival. When its
   count reaches 0, the snake leaves.
@@ -27,6 +30,10 @@ snakes move.
   peg's snake spawns under its peg. Columns come from
   `slotColumn(i, n, w) = floor((i + 0.5) * w / n)`.
 - The level is won when no cell is left.
+
+The header's **2×** button halves the tick interval. `tickInterval()` is
+`RULES.tickMs`, halved while `progress.fast` is on, and `frame` reads it;
+`RULES` itself is never mutated. Toggling saves at once.
 
 To change a number, edit `RULES` (`pegs`, `activeCap`, `tickMs`). To change a
 rule, edit the one function that holds it: `findTarget` for targeting,
@@ -50,7 +57,10 @@ a 4-neighbour outside it, so a shape touching the picture edge gets an edge
 outline unless it overshoots the 0..100 box. A shape with neither throws.
 Every pair of letters in one scene must be at least 48 apart in RGB.
 
-1. **`peelOrder`.** Repeatedly take every colour whose flood region is
+1. **`peelOrder`.** (Implemented as one BFS per step over the passable space,
+   then per-colour growth from the frontier; `test/graze-peel.test.mjs` keeps
+   the old flood-per-colour version as an oracle and asserts identical steps.)
+   Repeatedly take every colour whose flood region is
    non-empty. A flood region is that colour's cells connected to the outside
    through empty cells and its own colour. Pick one with a PRNG seeded from
    the picture id, then clear that region.
@@ -79,6 +89,15 @@ its difficulty.
 
 ## Storage
 
-`graze_v1` holds `{ cleared, current }`. The rules are in
+`graze_v1` holds `{ cleared, current, fast }`; `fast` is the 2× toggle. The rules are in
 [`storage.md`](storage.md). Mid-level state is not saved, so a reload
 restarts the level.
+
+## Drawing
+
+The picture is drawn at a fractional cell size so it fills the stage width.
+Cells go to an offscreen layer canvas that is redrawn only when `game.eaten`
+changes, on resize and at level start. Each frame blits the layer, then draws
+the snakes. Under about 6 css px the 1-device-pixel gap between cells is
+dropped. Snakes are at least 6px wide, heads at least 18px across with a count
+of at least 11px.
