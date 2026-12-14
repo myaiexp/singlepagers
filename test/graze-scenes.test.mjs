@@ -186,3 +186,45 @@ for (const i of info) {
     assert.ok(i.small / i.balls <= 0.2, `${i.small} of ${i.balls} balls hold under 5 cells`);
   });
 }
+
+// rasterize only tests cells inside each shape's shapeBounds box. A brute-force
+// scan of every cell with the same shapeInside test must give the same rows,
+// for every shape kind, rotated or not, including shapes hanging off the edge.
+test('the bounding-box scan matches a full-grid scan for every shape kind', () => {
+  const brute = (shapes, W, aspect) => json(`(() => {
+    const shapes = ${JSON.stringify(shapes)};
+    const H = Math.round(${W} * ${aspect});
+    const s = 100 / ${W};
+    const grid = Array.from({ length: H }, () => Array(${W}).fill('.'));
+    for (const sh of shapes) {
+      const inside = shapeInside(sh);
+      const hits = [];
+      for (let y = 0; y < H; y++) for (let x = 0; x < ${W}; x++) {
+        if (!inside((x + 0.5) * s, (y + 0.5) * s)) continue;
+        const edge = sh.stroke !== undefined && neighbours(x, y).some(([nx, ny]) => !inside((nx + 0.5) * s, (ny + 0.5) * s));
+        hits.push([x, y, edge]);
+      }
+      for (const [x, y, edge] of hits) grid[y][x] = edge ? sh.stroke : sh.fill !== undefined ? sh.fill : grid[y][x];
+    }
+    return grid.map((r) => r.join(''));
+  })()`);
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const coord = () => rnd() * 140 - 20; // -20..120: some shapes hang off the picture
+  for (let n = 0; n < 60; n++) {
+    const shapes = Array.from({ length: 6 }, () => {
+      const kind = pick(['rect', 'circle', 'ellipse', 'poly', 'line']);
+      const paint = rnd() < 0.3 ? { stroke: 'x' } : rnd() < 0.5 ? { fill: pick(['r', 'g', 'b']), stroke: 'x' } : { fill: pick(['r', 'g', 'b']) };
+      const rot = rnd() < 0.5 ? { rot: rnd() * 180 } : {};
+      if (kind === 'rect') return { rect: [coord(), coord(), rnd() * 60 + 1, rnd() * 60 + 1], ...rot, ...paint };
+      if (kind === 'circle') return { circle: [coord(), coord(), rnd() * 40 + 1], ...paint };
+      if (kind === 'ellipse') return { ellipse: [coord(), coord(), rnd() * 40 + 1, rnd() * 25 + 1], ...rot, ...paint };
+      if (kind === 'poly') return { poly: Array.from({ length: 5 }, () => [coord(), coord()]), ...paint };
+      return { line: Array.from({ length: 3 }, () => [coord(), coord()]), width: rnd() * 8 + 1, ...paint };
+    });
+    const W = pick([7, 20, 44]);
+    const aspect = pick([1, 1.25]);
+    assert.deepEqual(raster(shapes, W, aspect), brute(shapes, W, aspect), `case ${n}`);
+  }
+});

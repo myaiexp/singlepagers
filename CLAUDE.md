@@ -6,7 +6,7 @@
 
 - `yatzy.html` — 2-player Finnish Yatzy scorecard with persistent per-seat statistics, a Settings modal (dice as numbers) and an optional agent link. Live at https://mase.fi/yatzy.html
 - `chess.html` — 2-player same-screen (hot-seat) chess with full rules, SAN move list, undo, a persistent per-seat win/draw/loss tally and an optional agent link. Live at https://mase.fi/chess.html
-- `graze.html` — pixel-art puzzle: tapped colour balls send snakes that eat the picture. Levels are generated from authored pictures and are solvable by construction; rules, generator and how to add a picture: [`docs/graze.md`](docs/graze.md). Live at https://mase.fi/graze.html
+- `graze.html` — pixel-art puzzle: tapped colour balls send snakes that eat the picture. Pictures are shape scenes rasterised to a 44-cell-wide grid; levels are generated from them and are solvable by construction; rules, generator and how to add a picture: [`docs/graze.md`](docs/graze.md). Live at https://mase.fi/graze.html
 - `palaute.html` — operator-driven Finnish event-feedback entry for *Työhyvinvoinnin huipulla 2026* (attendance, ratings, recommend, four free-text fields with a fuzzy-bigram suggestion engine, review/edit, Excel/JSON export). Live at https://mase.fi/palaute.html
 
 ## Key Patterns

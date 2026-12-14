@@ -46,6 +46,8 @@ The only authored content is `SCENES`: an id, a name, an `aspect`
 (height / width) and a list of shapes painted in order. `rasterize(scene,
 ART.width)` turns a scene into rows of `PALETTE` letters (`.` is transparent),
 and `PICTURES` is derived from those rows. `buildLevel` derives the rest.
+`rasterize` tests only the cells inside each shape's `shapeBounds` box; a test
+checks it against a full-grid scan.
 
 Design space: `x` runs 0..100 across the width, `y` runs 0..100*aspect, and a
 cell samples its centre. A scene is `{ id, name, aspect, shapes }`, and a shape

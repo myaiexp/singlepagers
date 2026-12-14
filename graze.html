@@ -20,9 +20,11 @@
         html, body { margin: 0; background: var(--bg); }
         body { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
         #app { display: flex; flex-direction: column; height: 100dvh; max-width: 640px; margin: 0 auto; padding: 0 var(--space-3); box-sizing: border-box; }
-        .bar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) 0; flex-wrap: wrap; }
-        .bar h1 { margin: 0; font-size: 16px; }
-        .bar .meta { color: var(--fg-2); font-size: 13px; flex: 1; white-space: nowrap; }
+        .bar { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) 0; }
+        .bar h1 { margin: 0; font-size: 16px; flex: 1; }
+        .hud { display: flex; align-items: baseline; gap: var(--space-3); padding-top: var(--space-2); font-size: 13px; }
+        .hud #level { flex: 1; min-width: 0; color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .hud .count { color: var(--fg-1); font-weight: 700; font-size: 15px; font-variant-numeric: tabular-nums; }
         .bar .btn { --btn-h: 32px; }
         .bar .btn.on { border-color: var(--accent); color: var(--accent-text); }
         #stage { flex: 1 1 0; min-height: 120px; display: flex; align-items: center; justify-content: center; }
@@ -55,13 +57,13 @@
     <div id="app">
         <header class="bar">
             <h1>Graze</h1>
-            <span class="meta"><span id="level"></span> &middot; <span id="active">0/5</span></span>
             <button class="btn" type="button" id="fast" aria-pressed="false" onclick="toggleFast()">2&times;</button>
             <button class="btn" type="button" onclick="openDialog('levels')">Levels</button>
             <button class="btn" type="button" onclick="openDialog('help')">Help</button>
             <button class="btn" type="button" onclick="restartLevel()">Restart</button>
         </header>
         <div id="stage"><canvas id="board"></canvas></div>
+        <div class="hud"><span id="level"></span><span class="count" title="Snakes on the board"><span id="active">0/5</span> on board</span></div>
         <div id="pegs"></div>
         <div id="tray"></div>
     </div>
@@ -167,6 +169,32 @@ function shapeInside(sh) {
   return null; // the whole picture
 }
 
+// Design-space box [x0, y0, x1, y1] that holds every point of the shape, so the
+// rasteriser only tests nearby cells. A rotated rect or ellipse uses its
+// circumscribed circle.
+function shapeBounds(sh) {
+  if (sh.rect) {
+    const [x, y, w, h] = sh.rect;
+    if (!sh.rot) return [x, y, x + w, y + h];
+    const r = Math.hypot(w, h) / 2;
+    return [x + w / 2 - r, y + h / 2 - r, x + w / 2 + r, y + h / 2 + r];
+  }
+  if (sh.circle) {
+    const [cx, cy, r] = sh.circle;
+    return [cx - r, cy - r, cx + r, cy + r];
+  }
+  if (sh.ellipse) {
+    const [cx, cy, rx, ry] = sh.ellipse;
+    const [ex, ey] = sh.rot ? [Math.max(rx, ry), Math.max(rx, ry)] : [rx, ry];
+    return [cx - ex, cy - ey, cx + ex, cy + ey];
+  }
+  const pts = sh.poly || sh.line;
+  const pad = sh.line ? sh.width / 2 : 0;
+  const xs = pts.map((q) => q[0]);
+  const ys = pts.map((q) => q[1]);
+  return [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad];
+}
+
 function rasterize(scene, width) {
   const W = width;
   const H = Math.round(W * scene.aspect);
@@ -187,8 +215,14 @@ function rasterize(scene, width) {
     }
     const at = (x, y) => inside((x + 0.5) * s, (y + 0.5) * s);
     const hits = [];
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
+    // A cell centre (x + 0.5) * s inside the box needs x in [x0 / s - 0.5, x1 / s - 0.5].
+    const [bx0, by0, bx1, by1] = shapeBounds(sh);
+    const xLo = Math.max(0, Math.floor(bx0 / s - 0.5));
+    const xHi = Math.min(W - 1, Math.ceil(bx1 / s - 0.5));
+    const yLo = Math.max(0, Math.floor(by0 / s - 0.5));
+    const yHi = Math.min(H - 1, Math.ceil(by1 / s - 0.5));
+    for (let y = yLo; y <= yHi; y++) {
+      for (let x = xLo; x <= xHi; x++) {
         if (!at(x, y)) continue;
         const edge = stroke !== null && neighbours(x, y).some(([nx, ny]) => !inside((nx + 0.5) * s, (ny + 0.5) * s));
         hits.push([x, y, edge]);
