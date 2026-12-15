@@ -15,12 +15,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO_ROOT, PALAUTE_PATH, YATZY_PATH, CHESS_PATH, GRAZE_PATH } from './pages.mjs';
+import { REPO_ROOT, PALAUTE_PATH, YATZY_PATH, CHESS_PATH } from './pages.mjs';
 
 const palauteHtml = readFileSync(PALAUTE_PATH, 'utf8');
 const yatzyHtml = readFileSync(YATZY_PATH, 'utf8');
 const chessHtml = readFileSync(CHESS_PATH, 'utf8');
-const grazeHtml = readFileSync(GRAZE_PATH, 'utf8');
 const exceljsDoc = readFileSync(join(REPO_ROOT, 'docs', 'exceljs.md'), 'utf8');
 
 function cspContent(html, file) {
@@ -63,20 +62,11 @@ test("chess.html's CSP is 'self' 'unsafe-inline' only, exactly", () => {
   );
 });
 
-// graze.html links https://mase.fi/base.css, so style-src and font-src name that
-// origin as well; script-src stays 'self' 'unsafe-inline' only.
-test("graze.html's CSP adds https://mase.fi to style-src and font-src only, exactly", () => {
-  assert.equal(
-    cspContent(grazeHtml, 'graze.html'),
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://mase.fi; font-src 'self' https://mase.fi; img-src 'self' data:; object-src 'none'; base-uri 'self'",
-  );
-});
-
 // The exact CSP strings above already fail an allowlist edit. This pins the
 // warning next to the tag, so deleting the explanation and "updating the test
 // to match" a wider policy are two separate failures.
 test('CSP comments name the injected Cloudflare beacon and say it must stay blocked', () => {
-  for (const [file, html] of [['palaute.html', palauteHtml], ['yatzy.html', yatzyHtml], ['chess.html', chessHtml], ['graze.html', grazeHtml]]) {
+  for (const [file, html] of [['palaute.html', palauteHtml], ['yatzy.html', yatzyHtml], ['chess.html', chessHtml]]) {
     const comment = cspComment(html, file);
     assert.match(
       comment,

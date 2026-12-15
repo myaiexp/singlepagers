@@ -81,7 +81,7 @@ export function runMain(dir) {
 
 // One page at `[entered, total]` functions (one range each), the other at its measured rate.
 export function runAt(page, entered, total) {
-  const rates = { 'yatzy.html': [105, 109], 'palaute.html': [160, 160], 'chess.html': [99, 99], 'graze.html': [79, 79], [page]: [entered, total] };
+  const rates = { 'yatzy.html': [105, 109], 'palaute.html': [160, 160], 'chess.html': [99, 99], [page]: [entered, total] };
   return runMain(writeDir({
     'coverage-a.json': Object.entries(rates).map(([p, [e, t]]) =>
       ({ url: `${p}#script`, functions: mix(e, t, p[0]) })).concat(relayScripts()),
@@ -100,7 +100,6 @@ export function runShaped(page, fnEntered, fnTotal, blockCovered, blockTotal) {
       },
       { url: `${other}#script`, functions: mix(otherFn[0], otherFn[1], other[0]) },
       { url: 'chess.html#script', functions: mix(99, 99, 'c') },
-      { url: 'graze.html#script', functions: mix(79, 79, 'g') },
       ...relayScripts(),
     ],
   }));

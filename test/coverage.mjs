@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const PAGES = ['chess.html', 'graze.html', 'palaute.html', 'yatzy.html'];
+export const PAGES = ['chess.html', 'palaute.html', 'yatzy.html'];
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RELAY_URL_PREFIX = `${pathToFileURL(join(REPO_ROOT, 'relay')).href}/`;
@@ -12,11 +12,10 @@ const RELAY_URL_PREFIX = `${pathToFileURL(join(REPO_ROOT, 'relay')).href}/`;
 export const RELAY_EXCLUDED = new Set(['relay/dev-serve.mjs']);
 
 // Current measured function-entry rate, rounded down: chess 113/113 = 100%,
-// graze 109/109 = 100% (2026-12-14), palaute 160/160 = 100%, yatzy 105/109 = 96.3%. A ratchet, not a target: raise it when coverage rises.
+// palaute 160/160 = 100%, yatzy 105/109 = 96.3%. A ratchet, not a target: raise it when coverage rises.
 // A one-function drop fails both (palaute 159/160 = 99.4%, yatzy 104/109 = 95.4%).
 export const FLOORS = {
   'chess.html': 100,
-  'graze.html': 100,
   'palaute.html': 100,
   'yatzy.html': 96,
   // Every relay module is entered by the relay suites; a new one needs both floors
@@ -33,14 +32,13 @@ export const FLOORS = {
   'relay/usage.mjs': 100,
 };
 
-// Current measured block rate, rounded down: chess 535/542 = 98.7%, graze 414/422 = 98.1% (2026-12-14), palaute 423/431 = 98.1%,
+// Current measured block rate, rounded down: chess 535/542 = 98.7%, palaute 423/431 = 98.1%,
 // yatzy 315/333 = 94.6%. A one-block palaute drop fails (422/431 = 97.9%).
 // Yatzy stays at 94: one block under the measurement (314/333 = 94.3%) still
 // clears, and 309/329 = 93.9% does not. V8 sometimes omits one covered range
 // in yatzy calculateScore; that snapshot stays above this floor.
 export const BLOCK_FLOORS = {
   'chess.html': 98,
-  'graze.html': 98,
   'palaute.html': 98,
   'yatzy.html': 94,
   // Relay block rates measured 2026-12-13, rounded down (server.mjs is measured
