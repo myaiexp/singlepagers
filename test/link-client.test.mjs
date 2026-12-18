@@ -89,8 +89,11 @@ for (const [name, path, key] of [['chess', CHESS_PATH, 'chess_link'], ['yatzy', 
     assert.equal(p.es.instances.length, 0);
     await p.nudge();
     p.run('linkOnVisible()');
+    // A command that reaches the handler anyway is not run and posts no result.
+    p.run(`linkOnCommand(${JSON.stringify(JSON.stringify({ id: 'x', ...GOOD }))})`);
     await p.tick();
     assert.equal(p.fetch.calls.length, 1);
+    assert.equal(p.run('link.seen.length'), 0);
     assert.equal(p.blocked(), false);
   });
 

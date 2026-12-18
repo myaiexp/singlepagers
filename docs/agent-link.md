@@ -151,7 +151,9 @@ Each page has three pieces:
 answered 401; shows a link to the hub login, and nothing retries until the
 control changes or the page reloads), `unreachable` (backoff 1 s doubling to
 30 s, reset only once the stream is open), `open in another tab` (a newer tab
-took the room; this one stops publishing and executing).
+took the room; this one stops publishing and executing). `off`, `sign-in
+needed` and `open in another tab` are the dormant set (`LINK_DORMANT`): no
+publish and no command runs in them.
 
 The human's input on the agent's turn is blocked only while `linked`, with a
 **Nudge** button that bumps `rev` to re-wake the agent.

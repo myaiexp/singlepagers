@@ -888,7 +888,10 @@
         // seats or statistics here — a stats reset is confirmResetStats().
 
         // Naming: `seatNo` is a seat number, 1 | 2; `seat` is that seat's
-        // { id, name } object from `players` (seatFor). Stats are keyed by seat.id.
+        // { id, name } object from `players` (seatFor); `seatIndex` is the agent
+        // link's 0-based seat, 0 | 1 (seatIndexOf). `players.player1/player2` is
+        // the persisted shape of the two seats and "Player" is the UI word for a
+        // seat. Stats are keyed by seat.id (`seatId`).
 
         // Game State
         let currentSeatNo = 1;
@@ -938,12 +941,14 @@
         let rev = 0;
 
         // ===== AGENT LINK (shared: keep identical in chess.html and yatzy.html) =====
+        // Seats on the link are 0-based indices (seatIndex: 0 | 1): link.agentSeat,
+        // a command's `seat`, the envelope's `turn` and an event's `seat` field.
         // Event log: both seats, append-only per game, never persisted.
-        let linkEvents = [];       // [{ n, seat, type, ... }]
+        let linkEvents = [];       // [{ n, seat: seatIndex | null, type, ... }]
 
-        function linkLog(seat, type, fields = {}) {
+        function linkLog(seatIndex, type, fields = {}) {
             const n = linkEvents.length ? linkEvents[linkEvents.length - 1].n + 1 : 1;
-            linkEvents.push({ n, seat, type, ...fields });
+            linkEvents.push({ n, seat: seatIndex, type, ...fields });
         }
 
         function linkResetLog() {
@@ -959,6 +964,19 @@
             backoffMs: 0, retryTimer: null, seen: [],   // seen: the last 50 command ids
             epoch: 0, sending: null, lastSent: null, forced: false
         };
+
+        // Statuses with no live link: nothing is published and no command is run.
+        // 'unreachable' is not one: a forced publish is the retry that recovers it,
+        // and its stream may still be open and delivering commands.
+        const LINK_DORMANT = new Set(['off', 'open in another tab', 'sign-in needed']);
+
+        function linkDormant() { return LINK_DORMANT.has(link.status); }
+
+        // `force` is the retry path, so only it may publish while unreachable.
+        function linkMayPublish(force) {
+            if (linkDormant() || (!force && link.status === 'unreachable')) return false;
+            return typeof fetch === 'function' && linkCanPublish();
+        }
 
         function linkAgentSeat() { return link.agentSeat; }
 
@@ -1026,8 +1044,7 @@
         // skipped, which is what stops chess's render() -> linkNotify() from looping.
         async function linkPublish(force) {
             try {
-                if (link.status === 'off' || link.status === 'open in another tab' ||
-                    link.status === 'sign-in needed' || (!force && link.status === 'unreachable') || typeof fetch !== 'function' || !linkCanPublish()) return;
+                if (!linkMayPublish(force)) return;
                 const body = JSON.stringify(linkEnvelope());
                 if (link.inFlight) {
                     if (force || body !== link.sending) link.dirty = true;
@@ -1089,7 +1106,7 @@
 
         async function linkOnCommand(data) {
             try {
-                if (link.status === 'off' || link.status === 'open in another tab') return;
+                if (linkDormant()) return;
                 const cmd = JSON.parse(data);
                 if (link.seen.includes(cmd.id)) return;
                 link.seen.push(cmd.id);
@@ -1187,7 +1204,7 @@
         let linkShownHtml = null;
 
         function isLinkPref(p) {
-            return p !== null && typeof p === 'object' && !Array.isArray(p) &&
+            return isPlainObject(p) &&
                 (p.agentSeat === null || p.agentSeat === 0 || p.agentSeat === 1) &&
                 (p.roomId === null || (typeof p.roomId === 'string' && /^[0-9a-f]{32}$/.test(p.roomId)));
         }
@@ -1276,6 +1293,10 @@
 
         function seatFor(seatNo) {
             return seatNo === 1 ? players.player1 : players.player2;
+        }
+
+        function seatIndexOf(seatNo) {
+            return seatNo - 1;
         }
 
         // Escape user-controlled text before it enters an innerHTML template.
@@ -1448,7 +1469,8 @@
             return true;
         }
 
-        const isStatsMap = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+        // The stats map and each seat's row in it are both plain objects.
+        const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
         // This session's statistics map, read from storage once. Storage can
         // refuse the write, or both stats copies can be unreadable, and the
@@ -1460,12 +1482,12 @@
         // store writable again. While the recovery copy is unreadable, storage
         // holds none of this session's games, so memory is kept.
         function reloadStats() {
-            const canonicalBad = readKey(STATS_KEY, isStatsMap).status === 'corrupt';
+            const canonicalBad = readKey(STATS_KEY, isPlainObject).status === 'corrupt';
             if (!canonicalBad) unreadableStores.delete(STATS_KEY);
-            if (!canonicalBad || readKey(STATS_KEY + RECOVERY_SUFFIX, isStatsMap).status !== 'corrupt') {
+            if (!canonicalBad || readKey(STATS_KEY + RECOVERY_SUFFIX, isPlainObject).status !== 'corrupt') {
                 unreadableRecovery.delete(STATS_KEY);
             }
-            const stored = readStore(STATS_KEY, isStatsMap);
+            const stored = readStore(STATS_KEY, isPlainObject);
             if (statsMemory === null || !unreadableRecovery.has(STATS_KEY)) statsMemory = stored || {};
         }
 
@@ -1642,14 +1664,14 @@
 
         // A seat's row with every counter as a finite number (statNum), so the
         // caller can do arithmetic on it. A non-object row reads as empty.
-        function getPlayerStats(playerId, allStats = loadAllStats()) {
-            const existing = allStats[playerId];
-            if (isStatsMap(existing)) {
+        function getPlayerStats(seatId, allStats = loadAllStats()) {
+            const existing = allStats[seatId];
+            if (isPlainObject(existing)) {
                 const stats = { ...emptyStats(existing.name), ...existing };
                 for (const key of STAT_COUNTERS) stats[key] = statNum(stats[key]);
                 return stats;
             }
-            const seat = Object.values(players).find(p => p.id === playerId);
+            const seat = Object.values(players).find(p => p.id === seatId);
             return emptyStats(seat ? seat.name : '');
         }
 
@@ -1674,16 +1696,17 @@
             allStats[seat.id] = stats;
         }
 
-        // winner: 0 tie, else the winning seatNo. p1 / p2: that seat's
-        // { score, bonus, yatzy, rolls } for the game just finished (seatResult).
+        // winner: 0 tie, else the winning seatNo. result1 / result2: seat 1's and
+        // seat 2's { score, bonus, yatzy, rolls } for the game just finished
+        // (seatResult).
         // Both seats go into one write, so storage never holds a win without
         // its matching loss.
-        function updateGameStatistics(winner, p1, p2) {
+        function updateGameStatistics(winner, result1, result2) {
             if (![0, 1, 2].includes(winner)) throw new Error(`unknown winner: ${winner}`);
             const outcomeFor = (seatNo) => winner === 0 ? 'draw' : (winner === seatNo ? 'win' : 'loss');
             const allStats = loadAllStats();
-            updateOnePlayerStats(allStats, seatFor(1), { ...p1, outcome: outcomeFor(1) });
-            updateOnePlayerStats(allStats, seatFor(2), { ...p2, outcome: outcomeFor(2) });
+            updateOnePlayerStats(allStats, seatFor(1), { ...result1, outcome: outcomeFor(1) });
+            updateOnePlayerStats(allStats, seatFor(2), { ...result2, outcome: outcomeFor(2) });
             saveAllStats(allStats);
         }
 
@@ -1698,8 +1721,7 @@
             // Migration keeps non-object rows (null, a bare number) so a bad
             // value is not deleted. Reading stats.name on one of those throws
             // and the Statistics modal can never open again.
-            const rows = Object.entries(allStats).filter(([, stats]) =>
-                !!stats && typeof stats === 'object' && !Array.isArray(stats));
+            const rows = Object.entries(allStats).filter(([, stats]) => isPlainObject(stats));
 
             if (rows.length === 0) {
                 content.innerHTML = '<div class="no-stats">No statistics available yet. Play some games to see your stats!</div>';
@@ -1708,10 +1730,10 @@
 
             let html = '<div class="stats-grid">';
 
-            for (const [playerId, stats] of rows) {
+            for (const [seatId, stats] of rows) {
                 // Prefer live seat name when this id is currently seated
-                const seat = Object.values(players).find(p => p.id === playerId);
-                const displayName = seat ? seat.name : (stats.name || playerId);
+                const seat = Object.values(players).find(p => p.id === seatId);
+                const displayName = seat ? seat.name : (stats.name || seatId);
                 const gamesPlayed = statNum(stats.gamesPlayed);
                 const wins = statNum(stats.wins);
                 const losses = statNum(stats.losses);
@@ -1865,7 +1887,7 @@
                 const waiters = rollWaiters;
                 rollWaiters = [];
                 waiters.forEach(w => w({ ok: true }));
-                linkLog(currentSeatNo - 1, 'roll', {
+                linkLog(seatIndexOf(currentSeatNo), 'roll', {
                     rollNo: 3 - rollsRemaining,
                     dice: [...diceValues],
                     kept: rollKept
@@ -1911,7 +1933,7 @@
         let settings = { ...DEFAULT_SETTINGS };
 
         function isSettings(s) {
-            return s !== null && typeof s === 'object' && !Array.isArray(s) &&
+            return isPlainObject(s) &&
                 (s.diceNumbers === undefined || typeof s.diceNumbers === 'boolean');
         }
 
@@ -2066,7 +2088,7 @@
 
             if (category && category.value === null) {
                 category.value = score;
-                linkLog(currentSeatNo - 1, 'score', {
+                linkLog(seatIndexOf(currentSeatNo), 'score', {
                     category: categoryId,
                     points: score,
                     dice: [...diceValues]
@@ -2184,33 +2206,33 @@
         }
 
         function endGame() {
-            const p1 = seatResult(1);
-            const p2 = seatResult(2);
+            const result1 = seatResult(1);
+            const result2 = seatResult(2);
 
-            let winner = 0; // 0 = tie, 1 = player 1, 2 = player 2
+            let winner = 0; // 0 = tie, else the winning seatNo
             let winnerText = '';
-            if (p1.score > p2.score) {
+            if (result1.score > result2.score) {
                 winner = 1;
-                winnerText = `${escapeHtml(players.player1.name)} Wins! 🎉<br>Score: ${p1.score} - ${p2.score}`;
-            } else if (p2.score > p1.score) {
+                winnerText = `${escapeHtml(players.player1.name)} Wins! 🎉<br>Score: ${result1.score} - ${result2.score}`;
+            } else if (result2.score > result1.score) {
                 winner = 2;
-                winnerText = `${escapeHtml(players.player2.name)} Wins! 🎉<br>Score: ${p2.score} - ${p1.score}`;
+                winnerText = `${escapeHtml(players.player2.name)} Wins! 🎉<br>Score: ${result2.score} - ${result1.score}`;
             } else {
-                winnerText = `It's a Tie! 🤝<br>Score: ${p1.score} - ${p2.score}`;
+                winnerText = `It's a Tie! 🤝<br>Score: ${result1.score} - ${result2.score}`;
             }
 
             // Show the result before persisting it: the overlay holds the only
             // Play Again button, so nothing in the stats write may keep it hidden.
             rev += 1;
             linkLog(null, 'over', {
-                totals: [p1.score, p2.score],
-                winner: winner === 0 ? null : winner - 1
+                totals: [result1.score, result2.score],
+                winner: winner === 0 ? null : seatIndexOf(winner)
             });
             document.getElementById('winnerText').innerHTML = winnerText;
             document.getElementById('gameOver').classList.add('show');
             createConfetti();
 
-            updateGameStatistics(winner, p1, p2);
+            updateGameStatistics(winner, result1, result2);
             linkNotify();
         }
 
@@ -2321,7 +2343,7 @@
                     gameId,
                     seats: [{ name: players.player1.name }, { name: players.player2.name }],
                     agentSeat: linkAgentSeat(),
-                    turn: over ? null : currentSeatNo - 1,
+                    turn: over ? null : seatIndexOf(currentSeatNo),
                     ply: filledCount(),
                     over,
                     rev,
@@ -2339,11 +2361,11 @@
             }
         };
 
-        function runAgentCommand({ seat, action, args, gameId: wantId }) {
-            if (seat !== linkAgentSeat()) return { ok: false, error: 'not your seat' };
+        function runAgentCommand({ seat: seatIndex, action, args, gameId: wantId }) {
+            if (seatIndex !== linkAgentSeat()) return { ok: false, error: 'not your seat' };
             if (isGameOver()) return { ok: false, error: 'game over' };
             if (wantId !== undefined && wantId !== null && wantId !== gameId) return { ok: false, error: 'stale game' };
-            if (currentSeatNo - 1 !== seat) return { ok: false, error: 'not your turn' };
+            if (seatIndexOf(currentSeatNo) !== seatIndex) return { ok: false, error: 'not your turn' };
             if (isRolling) return { ok: false, error: 'rolling' };
             const a = args || {};
             switch (action) {

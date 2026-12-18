@@ -666,12 +666,14 @@ function persist() {
 }
 
 // ===== AGENT LINK (shared: keep identical in chess.html and yatzy.html) =====
+// Seats on the link are 0-based indices (seatIndex: 0 | 1): link.agentSeat,
+// a command's `seat`, the envelope's `turn` and an event's `seat` field.
 // Event log: both seats, append-only per game, never persisted.
-let linkEvents = [];       // [{ n, seat, type, ... }]
+let linkEvents = [];       // [{ n, seat: seatIndex | null, type, ... }]
 
-function linkLog(seat, type, fields = {}) {
+function linkLog(seatIndex, type, fields = {}) {
     const n = linkEvents.length ? linkEvents[linkEvents.length - 1].n + 1 : 1;
-    linkEvents.push({ n, seat, type, ...fields });
+    linkEvents.push({ n, seat: seatIndex, type, ...fields });
 }
 
 function linkResetLog() {
@@ -687,6 +689,19 @@ const link = {
     backoffMs: 0, retryTimer: null, seen: [],   // seen: the last 50 command ids
     epoch: 0, sending: null, lastSent: null, forced: false
 };
+
+// Statuses with no live link: nothing is published and no command is run.
+// 'unreachable' is not one: a forced publish is the retry that recovers it,
+// and its stream may still be open and delivering commands.
+const LINK_DORMANT = new Set(['off', 'open in another tab', 'sign-in needed']);
+
+function linkDormant() { return LINK_DORMANT.has(link.status); }
+
+// `force` is the retry path, so only it may publish while unreachable.
+function linkMayPublish(force) {
+    if (linkDormant() || (!force && link.status === 'unreachable')) return false;
+    return typeof fetch === 'function' && linkCanPublish();
+}
 
 function linkAgentSeat() { return link.agentSeat; }
 
@@ -754,8 +769,7 @@ function linkOpenStream() {
 // skipped, which is what stops chess's render() -> linkNotify() from looping.
 async function linkPublish(force) {
     try {
-        if (link.status === 'off' || link.status === 'open in another tab' ||
-            link.status === 'sign-in needed' || (!force && link.status === 'unreachable') || typeof fetch !== 'function' || !linkCanPublish()) return;
+        if (!linkMayPublish(force)) return;
         const body = JSON.stringify(linkEnvelope());
         if (link.inFlight) {
             if (force || body !== link.sending) link.dirty = true;
@@ -817,7 +831,7 @@ function linkOnVisible() {
 
 async function linkOnCommand(data) {
     try {
-        if (link.status === 'off' || link.status === 'open in another tab') return;
+        if (linkDormant()) return;
         const cmd = JSON.parse(data);
         if (link.seen.includes(cmd.id)) return;
         link.seen.push(cmd.id);
