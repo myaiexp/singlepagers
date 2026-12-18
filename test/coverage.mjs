@@ -63,8 +63,9 @@ export function percent(entered, total) {
 // Every measured file: the pages, then each relay module with a floor.
 export const TARGETS = [...PAGES, ...Object.keys(FLOORS).filter((f) => f.startsWith('relay/')).sort()];
 
-// A page's vm script ('chess.html#script'), or a relay module loaded from this repo's relay/ dir.
-export function pageFromUrl(url) {
+// The measured target for a script URL: a page's vm script ('chess.html#script'),
+// or a relay module loaded from this repo's relay/ dir.
+export function targetFromUrl(url) {
   const s = String(url);
   for (const page of PAGES) {
     if (s.includes(`${page}#script`)) return page;
@@ -158,13 +159,13 @@ export function readCoverageFiles(dir) {
 }
 
 export function summarize(dir) {
-  const byPage = Object.fromEntries(TARGETS.map((p) => [p, new Map()]));
+  const byTarget = Object.fromEntries(TARGETS.map((p) => [p, new Map()]));
   for (const script of readCoverageFiles(dir)) {
-    const page = pageFromUrl(script?.url);
-    if (!page) continue;
+    const target = targetFromUrl(script?.url);
+    if (!target) continue;
     // A relay module with no floor still gets a row, which fails until it is given one.
-    if (!byPage[page]) byPage[page] = new Map();
-    const map = byPage[page];
+    if (!byTarget[target]) byTarget[target] = new Map();
+    const map = byTarget[target];
     for (const fn of script.functions || []) {
       const ranges = rangesOf(fn);
       const key = functionKey(fn);
@@ -177,12 +178,12 @@ export function summarize(dir) {
       entry.rangeSets.push(ranges);
     }
   }
-  return Object.keys(byPage).map((page) => {
-    const map = byPage[page];
+  return Object.keys(byTarget).map((file) => {
+    const map = byTarget[file];
     const total = map.size;
     const entered = [...map.values()].filter((entry) => entry.count > 0).length;
     const pct = percent(entered, total);
-    const floor = FLOORS[page];
+    const floor = FLOORS[file];
     let blocks = 0;
     let blockTotal = 0;
     for (const entry of map.values()) {
@@ -191,11 +192,11 @@ export function summarize(dir) {
       blockTotal += block.total;
     }
     const blockPct = percent(blocks, blockTotal);
-    const blockFloor = BLOCK_FLOORS[page];
+    const blockFloor = BLOCK_FLOORS[file];
     const fnOk = total > 0 && pct >= floor;
     const blockOk = blockTotal > 0 && blockPct >= blockFloor;
     return {
-      page, entered, total, pct, floor,
+      file, entered, total, pct, floor,
       blocks, blockTotal, blockPct, blockFloor,
       ok: fnOk && blockOk,
     };
@@ -222,7 +223,7 @@ export function formatReport(rows) {
     const pct = r.pct.toFixed(1).padStart(5);
     const blockPct = r.blockPct.toFixed(1).padStart(5);
     lines.push([
-      r.page.padEnd(WIDTH),
+      r.file.padEnd(WIDTH),
       String(r.entered).padStart(6),
       String(r.total).padStart(6),
       `${pct}%`,
@@ -248,7 +249,7 @@ export function main(argv = process.argv, env = process.env, io = console) {
     io.log(formatReport(rows));
     if (rows.some((r) => !r.ok)) {
       const need = rows.filter((r) => !r.ok)
-        .map((r) => `${r.page} functions ≥ ${r.floor ?? '?'}%, blocks ≥ ${r.blockFloor ?? '?'}%`).join('; ');
+        .map((r) => `${r.file} functions ≥ ${r.floor ?? '?'}%, blocks ≥ ${r.blockFloor ?? '?'}%`).join('; ');
       io.error(`coverage below floor (need ${need})`);
       return 1;
     }

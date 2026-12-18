@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BLOCK_FLOORS, FLOORS, pageFromUrl, percent, RELAY_EXCLUDED, REPO_ROOT, summarize } from './coverage.mjs';
+import { BLOCK_FLOORS, FLOORS, targetFromUrl, percent, RELAY_EXCLUDED, REPO_ROOT, summarize } from './coverage.mjs';
 import { coverageCli, fn, mix, relayScripts, relayUrl, runAt, runMain, writeDir } from './coverage-fixture.mjs';
 
 test('percent rounds to one decimal', () => {
@@ -49,13 +49,13 @@ test('summarize merges #script entries across files and ignores other urls', () 
     ],
   });
   const rows = summarize(dir);
-  const yatzy = rows.find((r) => r.page === 'yatzy.html');
+  const yatzy = rows.find((r) => r.file === 'yatzy.html');
   assert.equal(yatzy.entered, 3);
   assert.equal(yatzy.total, 3);
   assert.equal(yatzy.blocks, 3);
   assert.equal(yatzy.blockTotal, 3);
   assert.equal(yatzy.ok, true);
-  const palaute = rows.find((r) => r.page === 'palaute.html');
+  const palaute = rows.find((r) => r.file === 'palaute.html');
   assert.equal(palaute.entered, 20);
   assert.equal(palaute.total, 20);
   assert.equal(palaute.blocks, 20);
@@ -66,7 +66,7 @@ test('summarize fails a page that is absent (vacuous 100% over zero files is a m
   const dir = writeDir({
     'coverage-a.json': [{ url: 'yatzy.html#script', functions: mix(90, 96, 'y') }],
   });
-  const palaute = summarize(dir).find((r) => r.page === 'palaute.html');
+  const palaute = summarize(dir).find((r) => r.file === 'palaute.html');
   assert.equal(palaute.total, 0);
   assert.equal(palaute.entered, 0);
   assert.equal(palaute.blockTotal, 0);
@@ -142,12 +142,12 @@ test('node test/coverage.mjs exits 1 on a missing dir (documented CLI)', () => {
   assert.match(`${r.stderr}${r.stdout}`, /no V8 coverage directory/);
 });
 
-test('pageFromUrl maps a relay module in this repo and ignores dev-serve and other trees', () => {
-  assert.equal(pageFromUrl(relayUrl('relay/rooms.mjs')), 'relay/rooms.mjs');
-  assert.equal(pageFromUrl(relayUrl('relay/dev-serve.mjs')), null);
-  assert.equal(pageFromUrl('file:///elsewhere/node_modules/x/relay/rooms.mjs'), null);
-  assert.equal(pageFromUrl(relayUrl('relay/sub/rooms.mjs')), null);
-  assert.equal(pageFromUrl(relayUrl('test/relay-rooms.test.mjs')), null);
+test('targetFromUrl maps a relay module in this repo and ignores dev-serve and other trees', () => {
+  assert.equal(targetFromUrl(relayUrl('relay/rooms.mjs')), 'relay/rooms.mjs');
+  assert.equal(targetFromUrl(relayUrl('relay/dev-serve.mjs')), null);
+  assert.equal(targetFromUrl('file:///elsewhere/node_modules/x/relay/rooms.mjs'), null);
+  assert.equal(targetFromUrl(relayUrl('relay/sub/rooms.mjs')), null);
+  assert.equal(targetFromUrl(relayUrl('test/relay-rooms.test.mjs')), null);
 });
 
 test('every relay module on disk has both floors, at least 100% functions and 90% blocks', () => {
@@ -170,10 +170,10 @@ test('summarize reports a relay module, and one with no floor fails', () => {
     ],
   });
   const rows = summarize(dir);
-  const rooms = rows.find((r) => r.page === 'relay/rooms.mjs');
+  const rooms = rows.find((r) => r.file === 'relay/rooms.mjs');
   assert.equal(rooms.entered, 4);
   assert.equal(rooms.ok, true);
-  const loose = rows.find((r) => r.page === 'relay/unfloored.mjs');
+  const loose = rows.find((r) => r.file === 'relay/unfloored.mjs');
   assert.equal(loose.ok, false);
   const { out } = runMain(dir);
   assert.match(out, /relay\/unfloored\.mjs .*FAIL no floor/);

@@ -53,7 +53,7 @@ test('a block range omitted from one file inherits that file\'s enclosing count'
       }],
     }],
   });
-  const yatzy = summarize(dir).find((r) => r.page === 'yatzy.html');
+  const yatzy = summarize(dir).find((r) => r.file === 'yatzy.html');
   assert.equal(yatzy.entered, 1);
   assert.equal(yatzy.total, 1);
   assert.equal(yatzy.blocks, 3);
@@ -84,7 +84,7 @@ test('a block is uncovered only when every file enclosing it counted 0', () => {
       }],
     }],
   });
-  const palaute = summarize(dir).find((r) => r.page === 'palaute.html');
+  const palaute = summarize(dir).find((r) => r.file === 'palaute.html');
   assert.equal(palaute.blocks, 1);
   assert.equal(palaute.blockTotal, 3);
 });
@@ -108,7 +108,7 @@ test('a sibling function range does not cover another function\'s block', () => 
       ],
     }],
   });
-  const yatzy = summarize(dir).find((r) => r.page === 'yatzy.html');
+  const yatzy = summarize(dir).find((r) => r.file === 'yatzy.html');
   assert.equal(yatzy.entered, 1);
   assert.equal(yatzy.total, 2);
   assert.equal(yatzy.blocks, 1);
