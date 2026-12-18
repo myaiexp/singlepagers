@@ -116,6 +116,27 @@ test('run refuses: not your seat, not your turn, game over, stale game, paused',
   assert.deepEqual(await move('d2d4'), { ok: false, error: 'game over' });
 });
 
+test('a command read at an older rev is refused after the human undoes and replays', async () => {
+  // Seat 1 (black) is the agent. White plays e4; the agent reads the room at that rev.
+  const { g, move, env, state } = agent(1);
+  g.play('e2e4');
+  const seen = env();
+  assert.equal(seen.turn, 1);
+  // While it thinks, the human takes e4 back and plays d4: the agent is due again, same gameId.
+  g.run('undo()');
+  g.play('d2d4');
+  const now = env();
+  assert.equal(now.gameId, seen.gameId);
+  assert.equal(now.turn, 1);
+  // e7e5 is legal in both positions, so only the rev tells the move apart.
+  assert.deepEqual(await move('e7e5', { gameId: seen.gameId, rev: seen.rev }), { ok: false, error: 'stale position' });
+  assert.deepEqual(state().moves, ['d4']);
+  assert.deepEqual(await move('e7e5', { gameId: now.gameId, rev: now.rev }), { ok: true });
+  // A command without rev is not checked, as before.
+  g.play('g1f3');
+  assert.deepEqual(await move('b8c6'), { ok: true });
+});
+
 test('run refuses illegal move, bad args, promotion piece required, unknown action', async () => {
   const a = agent(0);
   assert.deepEqual(await a.move('e2e5'), { ok: false, error: 'illegal move' });

@@ -160,10 +160,11 @@ test('command round trip: page stream gets the command, results resolves the age
   await put(r, ROOM, due());
   const sse = openSse(`${r.url}/page/rooms/${ROOM}/commands`, { Origin: 'https://mase.fi' });
   await sse.ready;
-  const p = cmd(r, ROOM, { seat: 1, action: 'move', args: { move: 'e2e4' }, gameId: 'g1' });
+  const p = cmd(r, ROOM, { seat: 1, action: 'move', args: { move: 'e2e4' }, gameId: 'g1', rev: 7, extra: 'x' });
   await until(() => sse.events.some((e) => e.event === 'command'));
   const c = JSON.parse(sse.events.find((e) => e.event === 'command').data);
-  assert.deepEqual([c.seat, c.action, c.args, c.gameId], [1, 'move', { move: 'e2e4' }, 'g1']);
+  assert.deepEqual([c.seat, c.action, c.args, c.gameId, c.rev], [1, 'move', { move: 'e2e4' }, 'g1', 7]);
+  assert.equal('extra' in c, false);
   const res = await req(`${r.url}/page/rooms/${ROOM}/results`, {
     method: 'POST', headers: PAGE, body: { id: c.id, ok: true, room: due({ rev: 2, turn: 0 }) },
   });
@@ -263,7 +264,8 @@ test('bad command body (seat 2, action missing, args array) is 400; wrong type 4
   const r = await relay();
   await put(r, ROOM, due());
   for (const b of [{ seat: 2, action: 'x' }, { seat: 1 }, { seat: 1, action: 'x', args: [] }, { seat: 1, action: '' },
-    { seat: 1, action: 'x', gameId: 5 }, [], null, 'text']) {
+    { seat: 1, action: 'x', gameId: 5 }, { seat: 1, action: 'x', rev: '3' }, { seat: 1, action: 'x', rev: -1 },
+    { seat: 1, action: 'x', rev: 1.5 }, { seat: 1, action: 'x', rev: null }, [], null, 'text']) {
     const x = await cmd(r, ROOM, b);
     assert.deepEqual([x.status, x.json.error], [400, 'bad request'], JSON.stringify(b));
   }

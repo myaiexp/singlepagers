@@ -1041,7 +1041,7 @@
 
         // One PUT at a time. `force` sends even an unchanged envelope (stream open,
         // retry, tab visible); otherwise an envelope equal to the last accepted one is
-        // skipped, which is what stops chess's render() -> linkNotify() from looping.
+        // skipped, so a page can call linkNotify() after any change at no cost.
         async function linkPublish(force) {
             try {
                 if (!linkMayPublish(force)) return;
@@ -2361,10 +2361,12 @@
             }
         };
 
-        function runAgentCommand({ seat: seatIndex, action, args, gameId: wantId }) {
+        function runAgentCommand({ seat: seatIndex, action, args, gameId: wantId, rev: wantRev }) {
             if (seatIndex !== linkAgentSeat()) return { ok: false, error: 'not your seat' };
             if (isGameOver()) return { ok: false, error: 'game over' };
             if (wantId !== undefined && wantId !== null && wantId !== gameId) return { ok: false, error: 'stale game' };
+            // The rev the agent read: a different one means the turn it planned for has changed.
+            if (wantRev !== undefined && wantRev !== null && wantRev !== rev) return { ok: false, error: 'stale position' };
             if (seatIndexOf(currentSeatNo) !== seatIndex) return { ok: false, error: 'not your turn' };
             if (isRolling) return { ok: false, error: 'rolling' };
             const a = args || {};

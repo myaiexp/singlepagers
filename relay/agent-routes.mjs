@@ -78,12 +78,14 @@ export function agentRoutes({ store, streams, commands, bodyCap, waitMaxMs, wait
     if (g.error) return fail(res, g.status, g.error);
     const b = g.value;
     const ok = isPlain(b) && (b.seat === 0 || b.seat === 1) && typeof b.action === 'string' && b.action !== ''
-      && (b.args === undefined || isPlain(b.args)) && (b.gameId === undefined || typeof b.gameId === 'string');
+      && (b.args === undefined || isPlain(b.args)) && (b.gameId === undefined || typeof b.gameId === 'string')
+      && (b.rev === undefined || (Number.isSafeInteger(b.rev) && b.rev >= 0));
     if (!ok) return fail(res, ...BAD);
     if (!store.get(id)) return fail(res, 404, 'unknown room');
     const cmd = { seat: b.seat, action: b.action };
     if (b.args !== undefined) cmd.args = b.args;
     if (b.gameId !== undefined) cmd.gameId = b.gameId;
+    if (b.rev !== undefined) cmd.rev = b.rev;
     const out = await commands.send(id, cmd, (c) => streams.send(id, 'command', c));
     const room = store.get(id);
     reply(res, out.status, out.status === 200 && room ? { ...out.body, room: store.full(room) } : out.body);

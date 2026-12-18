@@ -239,3 +239,20 @@ test('a resigned game keeps the running time in the total', () => {
   assert.match(g.el('gameOverTimes').innerHTML, /Mase: 0:06<br>Juno: 0:00<br>Game time: 0:06/);
   assert.equal(g.saved().running, 6000);
 });
+
+test('persist() only writes and render() only paints; the callers bring the clock up to date', () => {
+  const g = clocked();
+  g.jump(4000);
+  g.run('persist()');
+  assert.equal(g.saved().running, 0, 'persist does not accrue');
+  assert.equal(g.run('app.running'), 0);
+  g.run('paused = true; render()');
+  assert.equal(g.run('clock.last !== null'), true, 'render leaves the clock alone');
+  g.run('paused = false');
+  // Time since the last tick still counts where it is saved or settled.
+  dispatch(g.run('window'), 'pagehide');
+  assert.equal(g.saved().running, 4000);
+  g.jump(2000);
+  g.run('confirm = () => true; resign()');
+  assert.equal(g.saved().running, 6000);
+});

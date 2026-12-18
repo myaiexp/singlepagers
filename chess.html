@@ -515,7 +515,6 @@ function evaluateGame(g) {
 // ===== STORAGE (one blob: a move and a tally update are one setItem) =====
 
 const STORAGE_KEY = 'chess_v1';
-const RECOVERY_KEY = STORAGE_KEY + '_recovery';
 const RESULT_TYPES = ['checkmate', 'stalemate', 'insufficient', 'fivefold', 'seventyfive',
     'threefold', 'fifty', 'agreed', 'resign'];
 const DEFAULT_NAMES = ['Mase', 'Juno'];
@@ -586,12 +585,14 @@ function freshApp() {
     };
 }
 
-// canonicalBad: the canonical blob is unreadable, so writes divert to the
-// recovery key (read back in its place). recoveryBad: that copy is unreadable
-// too, so both are left alone and the page runs in memory. A refused write
-// (quota, blocked, localStorage null) is caught and reported once.
-let canonicalBad = false;
-let recoveryBad = false;
+// Keys whose canonical blob is unreadable this session: it is still the only
+// copy of that data, so writeStore diverts to "<key>_recovery" (which
+// readStore reads back in its place). unreadableRecovery: that copy is
+// unreadable too, so both are left alone and the store lives in memory only.
+// A refused write (quota, blocked, localStorage null) is caught and reported once.
+const RECOVERY_SUFFIX = '_recovery';
+const unreadableStores = new Set();
+const unreadableRecovery = new Set();
 let writeFailed = false;
 
 // { status: 'absent' | 'corrupt' | 'ok', value } for one key; `parse` rejects
@@ -606,22 +607,61 @@ function readKey(key, parse) {
     return value ? { status: 'ok', value } : { status: 'corrupt' };
 }
 
-function loadStored() {
-    const stored = readKey(STORAGE_KEY, parseBlob);
+// Read one store: the parsed value, or null when there is nothing usable. A
+// corrupt canonical blob is marked unreadable and its recovery copy read in
+// its place; `label` names the store in the alert ("chess data").
+function readStore(key, parse, label) {
+    const stored = readKey(key, parse);
     if (stored.status !== 'corrupt') return stored.value || null;
-    const recovered = readKey(RECOVERY_KEY, parseBlob);
+    const recoveryKey = key + RECOVERY_SUFFIX;
+    const recovered = readKey(recoveryKey, parse);
+    unreadableStores.add(key);
     if (recovered.status === 'corrupt') {
-        canonicalBad = true;
-        recoveryBad = true;
-        alert(`⚠ Saved chess data "${STORAGE_KEY}" and "${RECOVERY_KEY}" could not be read - both look corrupted.\n\n` +
-              'Both copies are left untouched. This session keeps its data in memory only.');
+        unreadableRecovery.add(key);
+        alert(`⚠ Saved ${label} "${key}" and "${recoveryKey}" could not be read - both look corrupted.\n\n` +
+              'Both copies are left untouched. This session keeps it in memory only.');
         return null;
     }
-    canonicalBad = true;
-    alert(`⚠ Saved chess data "${STORAGE_KEY}" could not be read - it looks corrupted.\n\n` +
-          `The original is left untouched so it can be recovered. New data is saved separately under "${RECOVERY_KEY}".`);
+    alert(`⚠ Saved ${label} "${key}" could not be read - it looks corrupted.\n\n` +
+          `The original is left untouched so it can be recovered. New saves go separately to "${recoveryKey}".`);
     return recovered.value || null;
 }
+
+// Write one store, diverting to the recovery copy while the canonical blob is
+// unreadable, so a save never destroys it. A recovery copy found corrupt at
+// write time is not a target either.
+function writeStore(key, value) {
+    if (unreadableRecovery.has(key)) return;
+    let target = key;
+    if (unreadableStores.has(key)) {
+        target = key + RECOVERY_SUFFIX;
+        if (readKey(target, () => true).status === 'corrupt') {
+            unreadableRecovery.add(key);
+            return;
+        }
+    }
+    try {
+        localStorage.setItem(target, JSON.stringify(value));
+    } catch (err) {
+        reportWriteFailure(err);
+    }
+}
+
+// Delete a store with its recovery copy (the canonical key alone would let the
+// recovery copy be read back); with both gone, writes return to the canonical key.
+function clearStore(key) {
+    try {
+        localStorage.removeItem(key);
+        localStorage.removeItem(key + RECOVERY_SUFFIX);
+    } catch (err) {
+        reportWriteFailure(err);
+        return;
+    }
+    unreadableStores.delete(key);
+    unreadableRecovery.delete(key);
+}
+
+function loadStored() { return readStore(STORAGE_KEY, parseBlob, 'chess data'); }
 
 function reportWriteFailure(err) {
     if (writeFailed) return;
@@ -647,23 +687,9 @@ function snapshot() {
     };
 }
 
-function persist() {
-    accrue();
-    if (recoveryBad) return;
-    let target = STORAGE_KEY;
-    if (canonicalBad) {
-        target = RECOVERY_KEY;
-        if (readKey(target, () => true).status === 'corrupt') {
-            recoveryBad = true;
-            return;
-        }
-    }
-    try {
-        localStorage.setItem(target, JSON.stringify(snapshot()));
-    } catch (err) {
-        reportWriteFailure(err);
-    }
-}
+// Writes the snapshot only. A caller that needs the clock's latest ms in it
+// calls accrue() first.
+function persist() { writeStore(STORAGE_KEY, snapshot()); }
 
 // ===== AGENT LINK (shared: keep identical in chess.html and yatzy.html) =====
 // Seats on the link are 0-based indices (seatIndex: 0 | 1): link.agentSeat,
@@ -766,7 +792,7 @@ function linkOpenStream() {
 
 // One PUT at a time. `force` sends even an unchanged envelope (stream open,
 // retry, tab visible); otherwise an envelope equal to the last accepted one is
-// skipped, which is what stops chess's render() -> linkNotify() from looping.
+// skipped, so a page can call linkNotify() after any change at no cost.
 async function linkPublish(force) {
     try {
         if (!linkMayPublish(force)) return;
@@ -925,10 +951,7 @@ function linkControlHtml() {
 
 // Adapter: what the shared block needs from chess.
 const LINK_PREF_KEY = 'chess_link';
-const LINK_RECOVERY_KEY = LINK_PREF_KEY + '_recovery';
 const LINK_BTN_CLASS = 'act';
-let linkCanonicalBad = false;   // chess_link unreadable: writes divert to the recovery key
-let linkRecoveryBad = false;    // ...and that copy is unreadable too: memory only
 let linkShownHtml = null;
 
 function parseLinkPref(p) {
@@ -939,38 +962,10 @@ function parseLinkPref(p) {
 }
 
 function linkPrefRead() {
-    const off = { agentSeat: null, roomId: null };
-    const stored = readKey(LINK_PREF_KEY, parseLinkPref);
-    if (stored.status !== 'corrupt') return stored.value || off;
-    const recovered = readKey(LINK_RECOVERY_KEY, parseLinkPref);
-    linkCanonicalBad = true;
-    if (recovered.status === 'corrupt') {
-        linkRecoveryBad = true;
-        alert(`⚠ Saved agent link setting "${LINK_PREF_KEY}" and "${LINK_RECOVERY_KEY}" could not be read - both look corrupted.\n\n` +
-              'Both copies are left untouched. This session keeps the setting in memory only.');
-        return off;
-    }
-    alert(`⚠ Saved agent link setting "${LINK_PREF_KEY}" could not be read - it looks corrupted.\n\n` +
-          `The original is left untouched so it can be recovered. The setting is saved separately under "${LINK_RECOVERY_KEY}".`);
-    return recovered.value || off;
+    return readStore(LINK_PREF_KEY, parseLinkPref, 'agent link setting') || { agentSeat: null, roomId: null };
 }
 
-function linkPrefWrite(pref) {
-    if (linkRecoveryBad) return;
-    let target = LINK_PREF_KEY;
-    if (linkCanonicalBad) {
-        target = LINK_RECOVERY_KEY;
-        if (readKey(target, () => true).status === 'corrupt') {
-            linkRecoveryBad = true;
-            return;
-        }
-    }
-    try {
-        localStorage.setItem(target, JSON.stringify(pref));
-    } catch (err) {
-        reportWriteFailure(err);
-    }
-}
+function linkPrefWrite(pref) { writeStore(LINK_PREF_KEY, pref); }
 
 function linkEnvelope() { return chessAgent.envelope(); }
 function linkRun(cmd) { return chessAgent.run(cmd); }
@@ -1027,6 +1022,22 @@ function syncClock() {
     }
 }
 
+// After a stored change (a move, undo, game end, new game, rename, setting):
+// save it, then afterChange(). persist() and render() have no side effects of
+// their own, so the order lives here.
+function commit() {
+    persist();
+    afterChange();
+}
+
+// Paint, run or stop the clock to match the state, and publish to the agent
+// link (a no-op while it is off or the envelope is unchanged).
+function afterChange() {
+    render();
+    syncClock();
+    linkNotify();
+}
+
 function fmtTime(ms) {
     const s = Math.floor(ms / 1000);
     const pad = (n) => String(n).padStart(2, '0');
@@ -1055,15 +1066,16 @@ function togglePause() {
     accrue();
     paused = !paused;
     if (paused) persist();
-    render();
+    afterChange();
 }
 
 function onVisibility() {
     if (document.hidden) { accrue(); persist(); }
-    render();
+    afterChange();
 }
 
 function onPageHide() {
+    accrue();
     persist();
 }
 
@@ -1089,6 +1101,7 @@ function resultOut(r) {
 }
 
 function endGame(result) {
+    accrue();
     app.result = result;
     app.rev += 1;
     linkLog(null, 'over', { result: resultOut(result) });
@@ -1096,8 +1109,7 @@ function endGame(result) {
     selected = null;
     pendingPromo = null;
     overlayHidden = false;
-    persist();
-    render();
+    commit();
 }
 
 function init() {
@@ -1114,7 +1126,7 @@ function init() {
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
     linkInit();
-    render();
+    afterChange();
 }
 
 // ===== ACTIONS =====
@@ -1131,8 +1143,7 @@ function playMove(m) {
     pendingPromo = null;
     const ended = evaluateGame(game).end;
     if (ended) { endGame(ended); return; }
-    persist();
-    render();
+    commit();
 }
 
 function tapSquare(sq) {
@@ -1169,8 +1180,7 @@ function undo() {
     app.running = popMove(game);
     selected = null;
     pendingPromo = null;
-    persist();
-    render();
+    commit();
 }
 
 function resignSideToMove() {
@@ -1223,8 +1233,7 @@ function newGameStart() {
 function newGame() {
     if (!app.result && game.moves.length && !confirm('Abandon the current game? It will not count.')) return;
     newGameStart();
-    persist();
-    render();
+    commit();
 }
 
 function dismissOverlay() {
@@ -1238,8 +1247,7 @@ function renameSeat(i) {
     const name = cleanName(v, '');
     if (!name) return;
     app.seats[i].name = name;
-    persist();
-    render();
+    commit();
 }
 
 function flipBoard() {
@@ -1249,24 +1257,14 @@ function flipBoard() {
 
 function toggleAutoRotate(on) {
     app.settings.autoRotate = !!on;
-    persist();
-    render();
+    commit();
 }
 
 function resetStats() {
     if (!confirm('Reset all wins, draws and losses for both players? This cannot be undone.')) return;
     for (const x of app.seats) { x.wins = 0; x.draws = 0; x.losses = 0; }
-    // The recovery copy goes too, or it would be read back after the reset.
-    try {
-        localStorage.removeItem(STORAGE_KEY);
-        localStorage.removeItem(RECOVERY_KEY);
-        canonicalBad = false;
-        recoveryBad = false;
-    } catch (err) {
-        reportWriteFailure(err);
-    }
-    persist();
-    render();
+    clearStore(STORAGE_KEY);
+    commit();
 }
 
 // ===== AGENT API =====
@@ -1310,10 +1308,13 @@ const chessAgent = {
 
     async run(cmd) {
         try {
-            const { seat, action, args, gameId } = cmd;
+            const { seat, action, args, gameId, rev } = cmd;
             if (seat !== linkAgentSeat()) return { ok: false, error: 'not your seat' };
             if (app.result) return { ok: false, error: 'game over' };
             if (gameId != null && gameId !== app.gameId) return { ok: false, error: 'stale game' };
+            // rev: the room the agent read. A different one means the board moved
+            // under it (an undo and replay keeps the gameId and the turn).
+            if (rev != null && rev !== app.rev) return { ok: false, error: 'stale position' };
             if (seatOf(tip(game).turn) !== seat) return { ok: false, error: 'not your turn' };
             if (paused) return { ok: false, error: 'paused' };
             if (action === 'move') return chessAgent.move(args);
@@ -1491,8 +1492,6 @@ function render() {
     renderPanel();
     renderOverlays();
     renderAgentLink();
-    syncClock();
-    linkNotify();
 }
 
 init();

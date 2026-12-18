@@ -120,6 +120,9 @@ test('run refuses: not your seat, not your turn, game over, stale game, rolling,
   assert.deepEqual(await cmd(run, roll), { ok: false, error: 'rolling' });
   flush();
   assert.deepEqual(await cmd(run, { ...roll, gameId: 'ffffffffffffffff' }), { ok: false, error: 'stale game' });
+  const rev = run('rev');
+  assert.deepEqual(await cmd(run, { ...roll, rev: rev + 1 }), { ok: false, error: 'stale position' });
+  assert.deepEqual(await cmd(run, { ...roll, rev, seat: 1 }), { ok: false, error: 'not your seat' });
   run('currentSeatNo = 2');
   assert.deepEqual(await cmd(run, roll), { ok: false, error: 'not your turn' });
   run('currentSeatNo = 1; rollsRemaining = 0');

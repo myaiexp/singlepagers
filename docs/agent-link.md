@@ -68,7 +68,7 @@ Page surface: the browser calls `/play/…`, which nginx maps to `/page/…`.
 | Method + path | Behaviour |
 | --- | --- |
 | `PUT /page/rooms/:id` | Publish the envelope. 200 `{ ok, version }`, 400 `bad envelope`, 429 `too many rooms`. |
-| `GET /page/rooms/:id/commands` | The room's SSE stream: `event: command` (`{ id, seat, action, args?, gameId? }`), `: keepalive` every 20 s. A newer stream sends the older one `event: replaced` and ends it. 404 if no room. |
+| `GET /page/rooms/:id/commands` | The room's SSE stream: `event: command` (`{ id, seat, action, args?, gameId?, rev? }`), `: keepalive` every 20 s. A newer stream sends the older one `event: replaced` and ends it. 404 if no room. |
 | `POST /page/rooms/:id/results` | `{ id, ok, error?, room }`: answers the pending command and republishes `room`. 404 `unknown command`. |
 | `DELETE /page/rooms/:id` | Remove the room, end its stream, answer a pending command 409 `page offline`. |
 
@@ -84,7 +84,7 @@ Agent surface: loopback only, never proxied.
 | `GET /agent/rooms` | `{ rooms: [meta…] }`, without state or events. |
 | `GET /agent/rooms/:id?after=<n>` | Full room, with events above `n`. |
 | `GET /agent/wait?after=<n>&boot=<id>&timeout=<s>` | Long-poll (0–50 s, default 50). Answers `{ boot, cursor, due: [room…] }` as soon as a room is due with `dueSeq > after`. A `boot` that differs from the relay's is read as `after=0`; an absent `boot` uses `after` as given. |
-| `POST /agent/rooms/:id/commands` | `{ seat, action, args?, gameId? }`. Waits for the page: 200 `{ ok, error?, room }`, 409 `page offline` / `busy`, 504 `page timeout` (15 s; the page may still have played it, so re-read the room). |
+| `POST /agent/rooms/:id/commands` | `{ seat, action, args?, gameId?, rev? }` (`rev` a non-negative integer). Waits for the page: 200 `{ ok, error?, room }`, 409 `page offline` / `busy`, 504 `page timeout` (15 s; the page may still have played it, so re-read the room). |
 
 The relay refuses any `/agent/` request with 403 `forbidden` if it carries a
 forwarding header (`X-Forwarded-*`, `X-Real-IP`, `Forwarded`,
@@ -114,8 +114,16 @@ reconnect, and the new `boot` tells agents to start over from `after=0`.
   the board, dimmed, with a caption naming what they scored.
 
 **Page errors** (200 with `ok: false`), checked in this order: `not your
-seat`, `game over`, `stale game`, `not your turn`, then `paused` (chess) or
-`rolling` (yatzy). The action-level errors are `no rolls left`, `roll
+seat`, `game over`, `stale game`, `stale position`, `not your turn`, then
+`paused` (chess) or `rolling` (yatzy).
+
+`gameId` and `rev` are optional and checked only when sent. `stale position`
+means the command carried a `rev` other than the page's: the room changed
+after the agent read it. In chess an Undo and a replayed move keep the
+`gameId` and give the agent the turn again, so a move planned for the old
+position could still be legal; `rev` is what refuses it. A Nudge also bumps
+`rev`, so re-read the room and send the new one. A yatzy `rev` holds for the
+whole turn (rolls and keeps do not bump it). The action-level errors are `no rolls left`, `roll
 cancelled`, `unknown action`, `bad args`, `illegal move`, `promotion piece
 required`, `no draw to claim`, `unknown category`, `category filled`, `nothing
 rolled` and `page error`.
@@ -159,13 +167,14 @@ The human's input on the agent's turn is blocked only while `linked`, with a
 **Nudge** button that bumps `rev` to re-wake the agent.
 
 **Publishing:** pages call `linkNotify()` after every state change. Chess
-calls it from `render()`, which also runs on square taps. A publish is skipped
+calls it from `afterChange()` (with `commit()`, which saves first), never from
+`render()`, so square taps and status changes only paint. A publish is skipped
 when the envelope equals the last one the relay accepted, except on stream
 open, a retry or the tab becoming visible. One PUT is in flight at a time, and
-a change during it queues exactly one more. The control re-renders only on a
-status change, which keeps chess's `render()` → `linkNotify()` from looping.
-The chess envelope carries the clocks, so a tap after a clock tick can publish
-once with the new clock value.
+a change during it queues exactly one more. The control's markup is rewritten
+only when it changes, so an open select survives re-renders. The chess
+envelope carries the clocks, so the next state change after a clock tick
+publishes the new clock value with it.
 
 **Commands:** each command id runs once (the last 50 are remembered). The
 result goes to `POST …/results` together with the post-command envelope. A
