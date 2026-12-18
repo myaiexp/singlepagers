@@ -77,6 +77,19 @@ for (const tombstone of ['{}', 'null', '42', '"text"']) {
   });
 }
 
+// readJsonArray's one absent rule: an empty string holds nothing to protect,
+// so a deleted-list reads it the same way the forms key does.
+test('an empty-string deleted-list is absent: a delete writes it in place, no warning', () => {
+  const { sandbox, run, alerts } = boot({
+    [STORAGE_KEY]: JSON.stringify([form('row-1', 'one')]),
+    [DELETED_KEY]: '',
+  });
+  run('deleteForm("row-1")');
+  assert.deepEqual(JSON.parse(sandbox.localStorage.getItem(DELETED_KEY)), ['row-1']);
+  assert.equal(sandbox.localStorage.getItem(DELETED_RECOVERY_KEY), null);
+  assert.equal(alerts.some(a => /Poistolistaa ei voitu lukea/.test(a)), false);
+});
+
 test('a delete beside a corrupt tombstone sticks for a tab that still has the row', () => {
   const tombstone = '{"not":"a list"}';
   const row = form('row-1', 'one', { name: 'Liisa', phone: '040123' });

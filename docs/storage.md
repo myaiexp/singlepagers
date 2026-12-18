@@ -2,6 +2,7 @@
 
 Browser localStorage is the only data store. A blob that fails to parse is
 damaged, not absent — writing over it destroys the last chance of recovery.
+An empty string is absent (palaute's `readJsonArray`): it holds no bytes to protect.
 Both apps mark such a key unreadable, tell the user once, and divert later
 writes to `<key>_recovery`, which is read back in the canonical key's place
 so ids and counters stay stable across reloads. A recovery value that fails
@@ -18,11 +19,11 @@ unreadable `_deleted_recovery` so its ids can be recorded there.
 
 A readable palaute store can still hold damaged rows. `splitRows` keeps a row
 in `forms` only when it is a plain object with a string id (`isKeptRow`), and
-alerts once per key about the rest. Held rows are not rendered or exported.
+alerts once per key about the rest. Quarantined rows are not rendered or exported.
 `persist` writes them back unchanged after the merged rows, and only
-`clearAll`'s wipe (`persist({ wipeHeld: true })`) removes them; its confirm
+`clearAll`'s wipe (`persist({ wipeQuarantined: true })`) removes them; its confirm
 names their count. The store is not marked corrupt, so the good rows stay
-reviewable. A held row is never coerced into `blankForm()`, which would
+reviewable. A quarantined row is never coerced into `blankForm()`, which would
 export a fake empty response. A kept row may lack `ratings` or `free`: review, both sheets,
 suggestions and the edit form read it through `ratingsOf` / `freeOf` /
 `textOf` / `editableForm`, and those defaults are never written back unless
