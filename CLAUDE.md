@@ -28,17 +28,10 @@ kept identical in both pages (`test/link-drift.test.mjs`). `/agent/wait` and
 
 ## Deploy
 
-Push to `origin` (`forgejo@localhost:mase/singlepagers.git`) fires Forgejo's
-post-receive hook → `forgejo-deploy singlepagers <branch>`. The usual path is
-`deploy`, which lands the worktree on `master` and pushes to every configured
-remote. That includes `github` (public mirror, github.com/myaiexp/singlepagers);
-only origin's hook publishes pages. The hook checks the pushed ref out to a
-temp dir and copies each top-level `*.html` into `/var/www/html/`
-(chowned to `www-data`, mode 644). `test/` is not copied, so
-`test/smoke.html` is not published. Confirm a deploy by fetching the two live URLs above;
-`https://mase.fi/test/smoke.html` must 404. `deploy` also restarts
-`singlepagers-relay`, which runs `relay/` from the main checkout; the hook
-never publishes `relay/`.
+`deploy`. Origin's Forgejo hook publishes each top-level `*.html` to
+`/var/www/html/` (nothing below the top level), and `deploy` restarts
+`singlepagers-relay`. Confirm: the three live URLs above answer 200 and
+`https://mase.fi/test/smoke.html` 404s. Details: [`docs/deploy.md`](docs/deploy.md).
 
 ## Storage
 
@@ -75,11 +68,10 @@ monitoring: [`docs/exceljs.md`](docs/exceljs.md).
 ## Tests
 
 Run `node --test test/*.test.mjs` (no deps). `loadPage` in `test/dom-stub.mjs`
-runs each page's inline script under `node:vm` against a fake DOM, with shared
-`patch` helpers (`stableElements`, `captureAlerts`, `captureCreated`,
-`captureDownloads`, `queueTimers`, `spyOn`), event
-`dispatch`, and page paths in `test/pages.mjs`. Coverage gate, from an empty
-`.coverage/`: `NODE_V8_COVERAGE=.coverage node --test test/*.test.mjs && node test/coverage.mjs`
-(floors in `test/coverage.mjs`: chess functions 100% / blocks 98%, palaute functions 100% / blocks 98%, yatzy
-functions 96% / blocks 94%, every `relay/*.mjs` 100% functions / ≥90% blocks). Harness, coverage rationale, and the manual
-`test/smoke.html` check: [`docs/testing.md`](docs/testing.md).
+runs each page's inline script under `node:vm` against a fake DOM. Coverage
+gate, from an empty `.coverage/`:
+`NODE_V8_COVERAGE=.coverage node --test test/*.test.mjs && node test/coverage.mjs`
+— per-file function and block floors live in `test/coverage.mjs` (a ratchet;
+relay modules never below 90% blocks). Harness and patch helpers, coverage
+rationale, the CSP/SRI test and the manual `test/smoke.html` check:
+[`docs/testing.md`](docs/testing.md).

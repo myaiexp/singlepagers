@@ -59,6 +59,11 @@ Paths come from `test/pages.mjs` (`YATZY_PATH`, `PALAUTE_PATH`, `CHESS_PATH`, `R
 from the page's own `scoreCategories`: fixtures read the data model from the
 loaded page (`scoreCategories`, `FREETEXT`) rather than restating ids.
 
+`test/csp-sri.test.mjs` is the one test that reads the pages as text: it
+pins each page's CSP `script-src`, the Cloudflare-beacon comment beside it,
+and the ExcelJS URL/SRI against [`exceljs.md`](exceljs.md). A CSP change
+edits this test with it; an ExcelJS bump edits the version in `exceljs.md`.
+
 `test/palaute-keyboard.test.mjs` is the reference for event-wiring tests.
 `test/chess-*.test.mjs` cover chess.html: perft counts through the page's own
 `legalMoves` / `applyMove`, SAN and game-end rules, storage, and tap wiring;
@@ -93,8 +98,8 @@ loaded page (`scoreCategories`, `FREETEXT`) rather than restating ids.
 
 Page-script coverage cannot come from `node --test
 --experimental-test-coverage`. That reporter prints 100% over zero files
-because the vm filenames (`yatzy.html#script`, `palaute.html#script`) are not
-file URLs. Use raw V8 coverage instead, starting from an empty `.coverage/`
+because the vm filenames (`<page>.html#script`, e.g. `chess.html#script`) are
+not file URLs. Use raw V8 coverage instead, starting from an empty `.coverage/`
 (it is gitignored). Leftover files from an earlier run merge in and can hide a
 drop.
 

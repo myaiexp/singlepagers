@@ -29,8 +29,11 @@ curl -s <url> | openssl dgst -sha512 -binary | openssl base64 -A
 ```
 
 (or take the hash from the cdnjs package page). palaute.html's CSP already
-whitelists `https://cdnjs.cloudflare.com` in `script-src`; yatzy.html's does not
-— do not add a CDN script there without changing its policy.
+whitelists `https://cdnjs.cloudflare.com` in `script-src`; yatzy.html's and
+chess.html's do not — do not add a CDN script there without changing its policy.
+`test/csp-sri.test.mjs` pins all three `script-src` values, the SRI attributes on
+the injected tag, and the version in `EXCELJS_URL` against the "ExcelJS x.y.z"
+named at the top of this doc, so a bump edits this doc too.
 
 ## CVE monitoring
 
@@ -40,4 +43,4 @@ any event that produces an export: `npm view exceljs version` flags a newer
 release, and the [ExcelJS advisories](https://github.com/exceljs/exceljs/security)
 list known CVEs. SRI pinning already blocks a tampered CDN payload; this
 manual step covers vulnerabilities in the pinned version itself. (4.4.0 was
-the latest as of the last review.)
+the latest on npm as of 2026-12-19; it was published 2023-10-19.)

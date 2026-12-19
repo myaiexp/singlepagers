@@ -17,9 +17,10 @@ thing an agent should read.
 ## Contract with pulse
 
 `cursor`, `GET /agent/wait` and `POST /agent/rooms/:id/commands` are a
-contract with the pulse game-wake consumer
-(`~/Projects/pulse/docs/plans/2026-12-13-game-wake-design.md`). Change either
-call shape only together with that design.
+contract with pulse's game-turn wake, described in
+`~/Projects/pulse/docs/monitoring.md` § "Game turns" (client:
+`src/monitoring/game/game-relay.ts`). Change either call shape only together
+with pulse.
 
 ## The room
 
@@ -87,8 +88,9 @@ Agent surface: loopback only, never proxied.
 | `POST /agent/rooms/:id/commands` | `{ seat, action, args?, gameId?, rev? }` (`rev` a non-negative integer). Waits for the page: 200 `{ ok, error?, room }`, 409 `page offline` / `busy`, 504 `page timeout` (15 s; the page may still have played it, so re-read the room). |
 
 The relay refuses any `/agent/` request with 403 `forbidden` if it carries a
-forwarding header (`X-Forwarded-*`, `X-Real-IP`, `Forwarded`,
-`CF-Connecting-IP`, which nginx would have added), an `Origin`, a
+forwarding header (`X-Forwarded-For`, `X-Forwarded-Proto`,
+`X-Forwarded-Host`, `X-Real-IP`, `Forwarded` or `CF-Connecting-IP`; the
+mase.fi `/play/` block sets the first and `X-Real-IP`), an `Origin`, a
 `Sec-Fetch-Site` other than `none`, or a `Host` other than
 `127.0.0.1|localhost|[::1]:<port>` (DNS rebinding).
 
