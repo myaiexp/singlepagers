@@ -28,8 +28,8 @@ kept identical in both pages (`test/link-drift.test.mjs`). `/agent/wait` and
 
 ## Deploy
 
-`deploy`. Origin's Forgejo hook publishes each top-level `*.html` to
-`/var/www/html/` (nothing below the top level), and `deploy` restarts
+`deploy`. It publishes each top-level `*.html` to
+`/var/www/html/` (nothing below the top level) and restarts
 `singlepagers-relay`. Confirm: the three live URLs above answer 200 and
 `https://mase.fi/test/smoke.html` 404s. Details: [`docs/deploy.md`](docs/deploy.md).
 

@@ -2,13 +2,13 @@
 
 `deploy` lands the worktree branch on `master` and pushes to every configured
 remote: `origin` (`forgejo@localhost:mase/singlepagers.git`) and `github`
-(public mirror, github.com/myaiexp/singlepagers). Only origin's push
-publishes anything.
+(public mirror, github.com/myaiexp/singlepagers). A push alone publishes
+nothing.
 
 ## Pages
 
-Origin's post-receive hook runs `forgejo-deploy singlepagers <branch>`
-(`/usr/local/bin/forgejo-deploy`). It checks the pushed ref out to a temp dir
+After the push, `deploy` runs helm's `scripts/server-build singlepagers <sha>`.
+It unpacks that commit into a temp dir
 and copies each top-level `*.html` into `/var/www/html/`, chowned to
 `www-data`, mode 644. Nothing below the top level is copied, so `test/smoke.html`
 and `relay/` are never published.

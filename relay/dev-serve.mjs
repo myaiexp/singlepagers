@@ -25,7 +25,7 @@ const server = createServer(async (req, res) => {
     return relay.server.emit('request', req, res);
   }
   if (path.startsWith('/agent/')) return relay.server.emit('request', req, res);
-  // Only the repo's top-level pages, the same set the deploy hook publishes.
+  // Only the repo's top-level pages, the same set `deploy` publishes.
   const page = path === '/' ? null : /^\/([a-z0-9-]+\.html)$/.exec(path)?.[1];
   if (!page) {
     res.writeHead(404, { 'Content-Type': 'text/plain' });

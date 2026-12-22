@@ -135,5 +135,5 @@ A browser check for the yatzy load-persistence invariant: legacy names stay
 byte-identical, and name-keyed stats migrate under seat ids with their
 counters intact. Serve the repo root over HTTP from the same origin as
 `yatzy.html` and open `test/smoke.html`. It is not part of the `node --test`
-run, and the deploy hook does not publish it (only top-level `*.html` is
+run, and `deploy` does not publish it (only top-level `*.html` is
 copied).
